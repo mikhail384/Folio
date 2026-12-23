@@ -13,9 +13,9 @@ final class AiOcrAnalyzer implements AutoCloseable {
     private final TessBaseAPI tess;
     private boolean closed;
     AiOcrAnalyzer(Context context)throws Exception{tess=OcrStudio.create(context,TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);}
-    JSONArray analyze(Ink.Doc doc,Ink.Page page,BooleanSupplier allowed)throws Exception{
+    JSONArray analyze(Ink.Doc doc,Ink.Page page,List<AiLearningCore.Tile> tiles,BooleanSupplier allowed)throws Exception{
         JSONArray results=new JSONArray();HashSet<String> ids=new HashSet<>();
-        for(AiLearningCore.Tile tile:AiLearningCore.tiles(page)){
+        for(AiLearningCore.Tile tile:tiles){
             if(!allowed.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedException("Анализ приостановлен");
             float left=tile.l-16,top=tile.t-16,width=Math.max(32,tile.r-tile.l+32),height=Math.max(32,tile.b-tile.t+32),scale=Math.min(2f,1800f/Math.max(width,height));
             if(!Float.isFinite(scale)||scale<=0)throw new IOException("Не удалось подготовить область для анализа");

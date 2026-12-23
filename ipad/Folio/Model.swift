@@ -174,19 +174,27 @@ enum NotebookNames {
 
 /// Bounded CoW drawing snapshots; no PNGs or serialization on each Pencil sample.
 struct DrawingHistory {
-    private(set) var past: [PKDrawing] = []
-    private(set) var future: [PKDrawing] = []
+    struct Snapshot {
+        let drawing: PKDrawing
+        var transform = CGAffineTransform.identity
+        var rebased: PKDrawing { transform.isIdentity ? drawing : drawing.transformed(using: transform) }
+    }
+    private(set) var past: [Snapshot] = []
+    private(set) var future: [Snapshot] = []
     mutating func record(_ previous: PKDrawing) {
-        past.append(previous); if past.count > 40 { past.removeFirst() }; future.removeAll()
+        past.append(Snapshot(drawing: previous)); if past.count > 40 { past.removeFirst() }; future.removeAll()
     }
     mutating func undo(_ current: PKDrawing) -> PKDrawing? {
-        guard let result = past.popLast() else { return nil }; future.append(current); return result
+        guard let result = past.popLast() else { return nil }; future.append(Snapshot(drawing: current)); return result.rebased
     }
     mutating func redo(_ current: PKDrawing) -> PKDrawing? {
-        guard let result = future.popLast() else { return nil }; past.append(current); return result
+        guard let result = future.popLast() else { return nil }; past.append(Snapshot(drawing: current)); return result.rebased
     }
     mutating func translate(_ transform: CGAffineTransform) {
-        past = past.map { $0.transformed(using: transform) }
-        future = future.map { $0.transformed(using: transform) }
+        // Infinite-canvas expansion and page-paper changes translate both undo
+        // branches. Defer touching their potentially huge PencilKit drawings until
+        // the one actually requested by undo/redo. Preserve the full 40 entries.
+        for i in past.indices { past[i].transform = past[i].transform.concatenating(transform) }
+        for i in future.indices { future[i].transform = future[i].transform.concatenating(transform) }
     }
 }

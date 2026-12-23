@@ -1,10 +1,15 @@
 import UIKit
 
 final class PaperView: UIView {
-    var page = CanvasPage() { didSet { setNeedsDisplay() } }
-    var offset = CGPoint.zero { didSet { setNeedsDisplay() } }
-    var zoom: CGFloat = 1 { didSet { setNeedsDisplay() } }
-    var backgroundImage: UIImage? { didSet { setNeedsDisplay() } }
+    var page = CanvasPage() {
+        didSet {
+            // Metadata, viewport bookmarks and drawing filenames do not affect painted paper.
+            if page.paper != oldValue.paper || page.originX != oldValue.originX || page.originY != oldValue.originY { setNeedsDisplay() }
+        }
+    }
+    var offset = CGPoint.zero { didSet { if offset != oldValue { setNeedsDisplay() } } }
+    var zoom: CGFloat = 1 { didSet { if zoom != oldValue { setNeedsDisplay() } } }
+    var backgroundImage: UIImage? { didSet { if backgroundImage !== oldValue { setNeedsDisplay() } } }
     override init(frame: CGRect) { super.init(frame: frame); isOpaque = true; isUserInteractionEnabled = false; contentMode = .redraw }
     required init?(coder: NSCoder) { fatalError() }
     override func draw(_ rect: CGRect) {
@@ -19,8 +24,10 @@ final class PaperView: UIView {
     static func paint(_ c: CGContext, rect: CGRect, paper: PaperStyle, origin: CGPoint, unitScale: CGFloat) {
         guard paper.pattern != .blank else { return }
         var spacing = CGFloat(paper.spacing)
+        guard spacing.isFinite && spacing > 0 && unitScale.isFinite && unitScale > 0 &&
+              rect.width.isFinite && rect.height.isFinite else { return }
         while spacing * unitScale < 12 { spacing *= 2 }
-        guard spacing.isFinite && spacing > 0 && rect.width.isFinite && rect.height.isFinite else { return }
+        guard spacing.isFinite else { return }
         let x0 = floor((rect.minX - origin.x) / spacing) * spacing + origin.x
         let y0 = floor((rect.minY - origin.y) / spacing) * spacing + origin.y
         c.setStrokeColor(paper.lines.ui.cgColor); c.setFillColor(paper.lines.ui.cgColor)

@@ -113,3 +113,16 @@ Origin, фоновое состояние, версии, повтор запро
 На странице Folio Cloud можно экспортировать профиль в защищённый паролем файл
 и импортировать в другой аккаунт или на свой сервер. Экспорт не содержит ключа
 подключения планшета. Облачный и локальный профили хранятся отдельно.
+
+### Local evidence (QA)
+For user's own or expressly consented note samples only, run the local coverage
+report (no server call or raw sample output):
+
+```
+python folio_calibration_audit.py /path/to/your/consented/corpus --consented-own-notes --min-variants 3
+```
+
+This works with the existing content-addressed plugin Corpus directory; it is an
+aggregate diagnostic, not proof of handwriting quality or identity. Do not use
+it for signatures or third-party impersonation. Test with `python -m unittest
+-v test_folio_calibration_audit`.

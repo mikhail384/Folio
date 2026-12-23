@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="54" android:versionName="1.23.0-preview.13">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="55" android:versionName="1.23.0-preview.14">
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -11,7 +12,7 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen.multitouch" android:required="false" />
-    <queries><package android:name="ru.focusflow.pen" /><package android:name="com.xiaomi.touchservice" /><package android:name="com.xiaomi.bluetooth" /></queries>
+    <queries><intent><action android:name="android.intent.action.INSTALL_PACKAGE" /><data android:scheme="content" /></intent><intent><action android:name="android.intent.action.VIEW" /><data android:scheme="content" android:mimeType="application/vnd.android.package-archive" /></intent><package android:name="ru.focusflow.pen" /><package android:name="com.xiaomi.touchservice" /><package android:name="com.xiaomi.bluetooth" /></queries>
     <application android:label="Folio" android:theme="@style/AppTheme" android:icon="@drawable/freenotes_icon" android:roundIcon="@drawable/freenotes_icon" android:extractNativeLibs="true" android:allowBackup="false" android:supportsRtl="true" android:hardwareAccelerated="true" android:largeHeap="true">
         <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
@@ -24,6 +25,7 @@
                 <data android:scheme="folio" android:host="chatgpt-auth" android:path="/return" />
             </intent-filter>
         </activity>
+        <provider android:name=".FolioUpdateProvider" android:authorities="ru.folio.notes.updates" android:exported="false" android:grantUriPermissions="true" />
         <provider android:name=".PenProvider" android:authorities="ru.folio.notes.pen" android:exported="true" />
         <service android:name=".AiLearningService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".ChatGPTAuthService" android:exported="false" android:foregroundServiceType="dataSync" />

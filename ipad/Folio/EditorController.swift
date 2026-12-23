@@ -36,6 +36,8 @@ final class EditorController:UIViewController, PKCanvasViewDelegate, UIGestureRe
     var radial:RadialPalette?
     var saving:DispatchWorkItem?
     var saveGeneration=0
+    var drawingChangeGeneration=0
+    var dirtyPageIDs=Set<UUID>()
     var loading=true
     var interacting=false
     var initialLayout=false
@@ -79,7 +81,7 @@ final class EditorController:UIViewController, PKCanvasViewDelegate, UIGestureRe
         let hover=UIHoverGestureRecognizer(target:self,action:#selector(hovered(_:))); hover.allowedTouchTypes=[NSNumber(value:UITouch.TouchType.pencil.rawValue)]; view.addGestureRecognizer(hover)
         let tracker=InkTracker(); tracker.delegate=self; tracker.cancelsTouchesInView=false
         tracker.acceptsFinger={ [weak self] in self?.store.preferences.fingerDrawing ?? false }
-        tracker.changed={ [weak self] point,phase in self?.track(point,phase:phase) }; canvas.addGestureRecognizer(tracker)
+        tracker.changed={ [weak self] points,phase in self?.track(points,phase:phase) }; canvas.addGestureRecognizer(tracker)
         let interaction=UIPencilInteraction(); interaction.delegate=self; view.addInteraction(interaction)
         NotificationCenter.default.addObserver(self,selector:#selector(backgrounded),name:UIApplication.willResignActiveNotification,object:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(foregrounded),name:UIApplication.didBecomeActiveNotification,object:nil)
@@ -101,14 +103,18 @@ final class EditorController:UIViewController, PKCanvasViewDelegate, UIGestureRe
         history=histories[page.id] ?? DrawingHistory()
         canvas.contentSize=page.paper.infinite ? CGSize(width:page.canvasWidth,height:page.canvasHeight):CGSize(width:page.paper.width,height:page.paper.height)
         paper.backgroundImage=page.backgroundFile.flatMap { UIImage(contentsOfFile:store.directory(id).appendingPathComponent($0).path) }
-        restoreViewport(); loading=false; updatePaper(); refreshChrome()
+        restoreViewport(); loading=false; updatePaper(); refreshChrome(updatePageMenu:true)
     }
     func restoreViewport() {
         canvas.zoomScale=CGFloat(min(6,max(0.08,page.zoom)))
         canvas.contentOffset=CGPoint(x:page.viewportX * page.zoom,y:page.viewportY * page.zoom)
     }
     func rememberPage() {
-        drawings[page.id]=canvas.drawing; histories[page.id]=history
+        let current=canvas.drawing
+        if drawings[page.id] != current {
+            dirtyPageIDs.insert(page.id); drawingChangeGeneration+=1
+        }
+        drawings[page.id]=current; histories[page.id]=history
         var p=page; p.viewportX=Double(canvas.contentOffset.x/canvas.zoomScale); p.viewportY=Double(canvas.contentOffset.y/canvas.zoomScale); p.zoom=Double(canvas.zoomScale); page=p
     }
     func updatePaper() { paper.page=page; paper.offset=canvas.contentOffset; paper.zoom=canvas.zoomScale }
@@ -154,14 +160,21 @@ final class EditorController:UIViewController, PKCanvasViewDelegate, UIGestureRe
     func undoInk() { guard !interacting,let drawing=history.undo(canvas.drawing) else { return }; loading=true; beforeStroke=drawing; canvas.drawing=drawing; loading=false; scheduleSave(); refreshChrome() }
     func redoInk() { guard !interacting,let drawing=history.redo(canvas.drawing) else { return }; loading=true; beforeStroke=drawing; canvas.drawing=drawing; loading=false; scheduleSave(); refreshChrome() }
     func scheduleSave() {
-        guard !loading,!closed else { return }; saving?.cancel(); status.text="Сохраняем…"
+        guard !loading,!closed else { return }; saving?.cancel()
+        if status.text != "Сохраняем…" { status.text="Сохраняем…" }
         let work=DispatchWorkItem { [weak self] in self?.flush() }; saving=work
         DispatchQueue.main.asyncAfter(deadline:.now()+0.65,execute:work)
     }
     func flush(completion:((Error?)->Void)?=nil) {
         saving?.cancel(); rememberPage(); note.modified=Date(); saveGeneration+=1; let generation=saveGeneration
-        store.save(note,drawings:drawings) { [weak self] error in
-            if let self,self.saveGeneration == generation { self.status.text=error == nil ? "Сохранено":"Ошибка сохранения" }
+        let drawingGeneration=drawingChangeGeneration
+        store.save(note,drawings:drawings,dirtyPageIDs:dirtyPageIDs) { [weak self] error in
+            if let self,self.saveGeneration == generation {
+                // A later edit may have marked another page dirty while IO was running.
+                // Keep all dirty IDs until a successful snapshot covers the latest change.
+                if error == nil && self.drawingChangeGeneration == drawingGeneration { self.dirtyPageIDs.removeAll() }
+                self.status.text=error == nil ? "Сохранено":"Ошибка сохранения"
+            }
             completion?(error)
         }
     }
@@ -190,7 +203,7 @@ final class FolioCanvas:PKCanvasView {
 }
 
 final class InkTracker:UIGestureRecognizer {
-    var changed:((CGPoint,UITouch.Phase)->Void)?
+    var changed:(([CGPoint],UITouch.Phase)->Void)?
     var acceptsFinger:(()->Bool)?
     private var tracked:UITouch?
     override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent) {
@@ -202,8 +215,10 @@ final class InkTracker:UIGestureRecognizer {
     override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent) { if let tracked { deliver(tracked,event:event,phase:.cancelled) }; state = .cancelled }
     func deliver(_ touch:UITouch,event:UIEvent,phase:UITouch.Phase) {
         guard let host=view?.superview else { return }
-        if phase == .moved { for sample in event.coalescedTouches(for:touch) ?? [touch] { changed?(sample.location(in:host),phase) } }
-        else { changed?(touch.location(in:host),phase) }
+        // Preserve every coalesced sample but deliver the event as a single batch.
+        // Custom previews need only one layer update per event, not per sample.
+        if phase == .moved { changed?((event.coalescedTouches(for:touch) ?? [touch]).map { $0.location(in:host) },phase) }
+        else { changed?([touch.location(in:host)],phase) }
     }
     override func reset() { tracked=nil; super.reset() }
 }

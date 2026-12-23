@@ -2,6 +2,7 @@ import XCTest
 import PencilKit
 import UIKit
 import ZIPFoundation
+import PDFKit
 @testable import Folio
 
 final class FolioTests:XCTestCase {
@@ -41,6 +42,85 @@ final class FolioTests:XCTestCase {
         XCTAssertEqual(try Data(contentsOf:store.directory(note.id).appendingPathComponent("manifest.json")),old)
         XCTAssertNoThrow(try store.read(note.id))
     }
+    func testIncrementalSaveReusesLatestCommittedDrawingFiles() throws {
+        var note=try store.create(title:"Большая")
+        note.pages.append(CanvasPage())
+        let a=note.pages[0].id,b=note.pages[1].id
+        let first=try store.persist(note,drawings:[a:drawing(),b:drawing(10)])
+        let dir=store.directory(note.id)
+        let oldB=try Data(contentsOf:dir.appendingPathComponent(first.pages[1].drawingFile))
+        // Deliberately submit the stale editor manifest, not the returned committed one.
+        let second=try store.persist(note,drawings:[a:drawing(30),b:drawing(10)],dirtyPageIDs:[a])
+        XCTAssertNotEqual(second.pages[0].drawingFile,first.pages[0].drawingFile)
+        XCTAssertEqual(second.pages[1].drawingFile,first.pages[1].drawingFile)
+        XCTAssertEqual(try Data(contentsOf:dir.appendingPathComponent(second.pages[1].drawingFile)),oldB)
+        note.title="Переименована"
+        let third=try store.persist(note,drawings:[a:drawing(30),b:drawing(10)],dirtyPageIDs:[])
+        XCTAssertEqual(third.pages.map(\.drawingFile),second.pages.map(\.drawingFile))
+        let (loaded,ink)=try store.read(note.id)
+        XCTAssertEqual(loaded.title,note.title)
+        XCTAssertEqual(ink[a]!.bounds.minX,drawing(30).bounds.minX,accuracy:0.01)
+        XCTAssertEqual(ink[b]!.bounds.minX,drawing(10).bounds.minX,accuracy:0.01)
+        let fileCount=try FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil).filter{$0.pathExtension == "drawing"}.count
+        XCTAssertEqual(fileCount,2)
+    }
+    func testIncrementalSaveMissingPageFailsWithoutReplacingManifest() throws {
+        var note=try store.create(title:"Снимок")
+        note.pages.append(CanvasPage())
+        let a=note.pages[0].id,b=note.pages[1].id
+        _=try store.persist(note,drawings:[a:drawing(),b:drawing(10)])
+        let manifest=store.directory(note.id).appendingPathComponent("manifest.json")
+        let old=try Data(contentsOf:manifest)
+        XCTAssertThrowsError(try store.persist(note,drawings:[a:drawing(20)],dirtyPageIDs:[a]))
+        XCTAssertEqual(try Data(contentsOf:manifest),old)
+        XCTAssertNoThrow(try store.read(note.id))
+    }
+    func testLargeIncrementalSaveKeepsUnchangedFilesAt50kStrokes() throws {
+        var note=Notebook(title:"50k")
+        note.pages=(0..<50).map { _ in CanvasPage() }
+        var snapshots:[UUID:PKDrawing]=[:]
+        let strokes=(0..<1000).map { i in
+            StrokeFactory.stroke(points:[CGPoint(x:CGFloat(i % 40)*4,y:CGFloat(i / 40)*4),CGPoint(x:CGFloat(i % 40)*4+20,y:CGFloat(i / 40)*4+30)],tool:i%3 == 0 ? .marker:.pen,color:.black,width:3)
+        }
+        let large=PKDrawing(strokes:strokes)
+        for page in note.pages { snapshots[page.id]=large }
+        let first=try store.persist(note,drawings:snapshots)
+        let changed=note.pages[0].id
+        snapshots[changed]=PKDrawing(strokes:strokes+[drawing().strokes[0]])
+        let second=try store.persist(note,drawings:snapshots,dirtyPageIDs:[changed])
+        XCTAssertNotEqual(second.pages[0].drawingFile,first.pages[0].drawingFile)
+        XCTAssertEqual(Array(second.pages.dropFirst().map(\.drawingFile)),Array(first.pages.dropFirst().map(\.drawingFile)))
+        let (_,read)=try store.read(note.id)
+        XCTAssertEqual(read.values.reduce(0){ $0+$1.strokes.count },50001)
+    }
+    @MainActor func testInkRefreshDoesNotRebuildPageMenu() throws {
+        let note=try store.create(title:"Меню")
+        let editor=EditorController(id:note.id,store:store,onClose:{})
+        editor.loadViewIfNeeded()
+        // Check the actual UIKit object as read back, not an internally maintained flag.
+        let menu=try XCTUnwrap(editor.pageButton.menu)
+        editor.refreshChrome()
+        XCTAssertTrue(editor.pageButton.menu === menu)
+        editor.addPage()
+        XCTAssertFalse(editor.pageButton.menu === menu)
+        XCTAssertEqual(editor.pageButton.title(for:.normal),"2 / 2")
+        editor.saving?.cancel()
+    }
+    func testPDFKeepsMultiPageBoundsAndScale() throws {
+        var note=Notebook(title:"PDF")
+        note.pages.append(CanvasPage())
+        note.pages[0].paper.infinite=false; note.pages[0].paper.width=4800; note.pages[0].paper.height=2400
+        note.pages[1].paper.infinite=false; note.pages[1].paper.width=300; note.pages[1].paper.height=400
+        let snapshots=[note.pages[0].id:drawing(),note.pages[1].id:drawing(10)]
+        let url=try DocumentIO.pdf(note:note,drawings:snapshots,directory:store.directory(note.id))
+        defer { try? FileManager.default.removeItem(at:url) }
+        let pdf=try XCTUnwrap(PDFDocument(url:url))
+        XCTAssertEqual(pdf.pageCount,2)
+        XCTAssertEqual(pdf.page(at:0)!.bounds(for:.mediaBox).width,2400,accuracy:0.01)
+        XCTAssertEqual(pdf.page(at:0)!.bounds(for:.mediaBox).height,1200,accuracy:0.01)
+        XCTAssertEqual(pdf.page(at:1)!.bounds(for:.mediaBox).width,300,accuracy:0.01)
+        XCTAssertEqual(pdf.page(at:1)!.bounds(for:.mediaBox).height,400,accuracy:0.01)
+    }
     func testUndoRedoRebaseAndNewBranch() {
         var history=DrawingHistory(); let a=drawing(),b=drawing(10),c=drawing(20)
         history.record(a)
@@ -52,6 +132,23 @@ final class FolioTests:XCTestCase {
         XCTAssertEqual(result!.bounds.minX,a.bounds.minX+8192,accuracy:0.01)
         history.record(c); XCTAssertTrue(history.future.isEmpty)
         for _ in 0..<60 { history.record(a) }; XCTAssertEqual(history.past.count,40)
+    }
+    func testLazyUndoRedoTranslationMatchesEagerReference() {
+        let a=drawing(), b=drawing(20)
+        let x=CGAffineTransform(translationX:8192,y:-100)
+        let y=CGAffineTransform(translationX:-4096,y:500)
+        var history=DrawingHistory()
+        history.record(a)
+        let current=history.undo(b)!
+        history.translate(x); history.translate(y)
+        let expectedA=current.transformed(using:x).transformed(using:y)
+        let expectedB=b.transformed(using:x).transformed(using:y)
+        let result=history.redo(expectedA)!
+        XCTAssertEqual(result.bounds.minX,expectedB.bounds.minX,accuracy:0.01)
+        XCTAssertEqual(result.bounds.minY,expectedB.bounds.minY,accuracy:0.01)
+        let back=history.undo(result)!
+        XCTAssertEqual(back.bounds.minX,expectedA.bounds.minX,accuracy:0.01)
+        XCTAssertEqual(back.bounds.minY,expectedA.bounds.minY,accuracy:0.01)
     }
     func testIndependentToolColorsAndSettingsRoundtrip() throws {
         var p=FolioPreferences(); var pen=p.style(for:.pen); pen.colors[0]=InkColor(0xff123456); p.styles["pen"]=pen

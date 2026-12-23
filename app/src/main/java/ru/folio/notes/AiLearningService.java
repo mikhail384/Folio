@@ -105,9 +105,13 @@ public final class AiLearningService extends Service {
                 if(!allowed(doc.id,pass))return;String fingerprint="corpus-v1:"+AiLearningCore.pageFingerprint(page);if(queue.analyzed(doc.id,page.id,fingerprint))continue;
                 status("Анализируем разрешённые тетради · страниц: "+(++total));
                 JSONArray samples=new JSONArray();
-                if(!AiLearningCore.tiles(page).isEmpty()){
+                // This is a privately loaded document snapshot, not the live editor.
+                // Reuse the same deterministic grouping instead of traversing all eligible
+                // points twice. Analyzer admission/revocation checks are unchanged.
+                ArrayList<AiLearningCore.Tile> tiles=AiLearningCore.tiles(page);
+                if(!tiles.isEmpty()){
                     if(analyzer==null)analyzer=new AiOcrAnalyzer(getApplicationContext());
-                    samples=analyzer.analyze(doc,page,()->allowed(doc.id,pass));
+                    samples=analyzer.analyze(doc,page,tiles,()->allowed(doc.id,pass));
                 }
                 if(!allowed(doc.id,pass))return;
                 cloud=config();corpus.saveOcr(doc.id,page.id,samples,target(cloud),()->allowed(doc.id,pass));if(!allowed(doc.id,pass))return;boolean complete=queue.record(doc.id,page.id,fingerprint,samples,target(cloud));

@@ -66,7 +66,7 @@ final class AgentNotebook {
         if(!revision(doc).equals(req.getString("revision")))throw new AgentBridge.Fault(409,"Тетрадь изменилась: прочитайте страницу снова");
         float[] box=rectangle(req.getJSONArray("bounds"));JSONArray input=req.getJSONArray("samples");
         if(input.length()<1||input.length()>16)throw new AgentBridge.Fault(400,"За раз можно выбрать от 1 до 16 образцов");
-        JSONArray result=new JSONArray();int totalPoints=0;
+        JSONArray result=new JSONArray();int totalPoints=0;NotebookQueries.SampleCandidates candidates=null;
         for(int i=0;i<input.length();i++){
             JSONObject item=input.getJSONObject(i);String text=item.getString("text");JSONArray area=item.getJSONArray("rect");
             if(text.isEmpty()||text.length()>32||text.matches(".*[\\r\\n].*")||area.length()!=4)throw new AgentBridge.Fault(400,"Недопустимая подпись образца");
@@ -74,8 +74,9 @@ final class AgentNotebook {
             if(rel[2]<=rel[0]||rel[3]<=rel[1])throw new AgentBridge.Fault(400,"Пустая область образца");
             float l=box[0]+rel[0]*(box[2]-box[0]),t=box[1]+rel[1]*(box[3]-box[1]),r=box[0]+rel[2]*(box[2]-box[0]),b=box[1]+rel[3]*(box[3]-box[1]);
             JSONArray strokes=new JSONArray();int samplePoints=0;
-            for(Ink.Stroke s:page.strokes)if(ink(page,s)){
-                float[] sb=s.bounds();if((sb[0]+sb[2])/2<l||(sb[0]+sb[2])/2>r||(sb[1]+sb[3])/2<t||(sb[1]+sb[3])/2>b)continue;
+            if(candidates==null)candidates=new NotebookQueries.SampleCandidates(page,s->ink(page,s));
+            for(int j=0;j<candidates.strokes.size();j++){
+                if(!candidates.in(j,l,t,r,b))continue;Ink.Stroke s=candidates.strokes.get(j);
                 int in=0;for(Ink.Pt p:s.points)if(p.x>=l&&p.x<=r&&p.y>=t&&p.y<=b)in++;
                 if(in*100<s.points.size()*85)continue;
                 samplePoints+=s.points.size();totalPoints+=s.points.size();if(strokes.length()>=128||samplePoints>16000||totalPoints>40000)throw new AgentBridge.Fault(413,"Выберите меньшие образцы");strokes.put(s.json());

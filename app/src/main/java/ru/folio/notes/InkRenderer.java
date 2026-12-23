@@ -5,6 +5,7 @@ import java.util.*;
 
 public final class InkRenderer {
     private static final ThreadLocal<Paint> PAINT=ThreadLocal.withInitial(()->new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG));
+    private static final ThreadLocal<Path> CUT_PATH=ThreadLocal.withInitial(Path::new);
     static final ThreadLocal<CommittedInk> COMMITTED=ThreadLocal.withInitial(CommittedInk::new);
     static void erased(Ink.Stroke old,Ink.Stroke next){COMMITTED.get().alias(old,next);}
     static Paint paint(){Paint p=PAINT.get();p.reset();p.setAntiAlias(true);p.setFilterBitmap(true);return p;}
@@ -36,7 +37,15 @@ public final class InkRenderer {
     static void stroke(Canvas c,Ink.Stroke s,Prepared prepared){
         if(prepared!=null&&!StrokeCursor.supports(s.tool))prepared=null;
         if(s.tool.equals("laser"))return;
-        c.save();if(!s.cuts.isEmpty()){Rect clip=c.getClipBounds();Path holes=new Path();for(Ink.Cut cut:s.cuts)if(CanvasViewport.overlaps(cut.bounds(),clip.left,clip.top,clip.right,clip.bottom))cutPath(holes,cut);c.clipOutPath(holes);}rawStroke(c,s,prepared);c.restore();
+        c.save();boolean visible=true;
+        if(!s.cuts.isEmpty()){
+            Rect clip=c.getClipBounds();Path holes=s.cuts.size()<=256?CUT_PATH.get():new Path();holes.rewind();boolean hasHoles=false;
+            for(Ink.Cut cut:s.cuts)if(cut.intersects(clip.left,clip.top,clip.right,clip.bottom)){cutPath(holes,cut);hasHoles=true;}
+            // Canvas itself decides whether all pixels are clipped; do not draw a
+            // costly marker layer if nothing survives. Keep every vector cut.
+            if(hasHoles)visible=c.clipOutPath(holes);
+        }
+        if(visible)rawStroke(c,s,prepared);c.restore();
     }
     static void cutPath(Path path,Ink.Cut cut){
         path.addCircle(cut.x,cut.y,cut.r,Path.Direction.CW);if(cut.x==cut.z&&cut.y==cut.w)return;
@@ -49,7 +58,8 @@ public final class InkRenderer {
         EraserDamage damage=new EraserDamage();damage.add(cut);eraseRegions(c,page,background,damage,scale,nearby);
     }
     static void eraseRegions(Canvas c,Ink.Page page,Bitmap background,EraserDamage damage,float scale,Collection<Ink.Stroke> nearby){
-        if(!damage.dirty)return;float fringe=2/Math.max(1e-12f,scale);float[] b=damage.padded(fringe);c.save();
+        if(!damage.dirty)return;float fringe=2/Math.max(1e-12f,scale);float[] b=damage.padded(fringe);Rect targetClip=c.getClipBounds();
+        b[0]=Math.max(b[0],targetClip.left);b[1]=Math.max(b[1],targetClip.top);b[2]=Math.min(b[2],targetClip.right);b[3]=Math.min(b[3],targetClip.bottom);if(b[0]>=b[2]||b[1]>=b[3])return;c.save();
         // Repaint the antialiased fringe as well; only the original vector cuts erase ink.
         if(damage.rectangular)c.clipRect(b[0],b[1],b[2],b[3]);else {Path holes=new Path();for(Ink.Cut cut:damage.cuts)cutPath(holes,new Ink.Cut(cut.x,cut.y,cut.r+fringe,cut.z,cut.w));c.clipPath(holes);}
         if(!page.infinite)c.clipRect(0,0,page.width,page.height);

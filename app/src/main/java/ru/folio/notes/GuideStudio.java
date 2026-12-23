@@ -9,7 +9,7 @@ final class GuideStudio {
         LinearLayout tabs=a.column();tabs.setGravity(Gravity.CENTER);a.pad(tabs,5,3);
         for(String tab:new String[]{"ink","guides"}){
             TextView button=a.text(tab.equals("ink")?"Перо":"Чертёж",11,Studio.TEXT,true);
-            button.setGravity(Gravity.CENTER);button.setTag("tool_tab_"+tab);button.setContentDescription("Вкладка «"+button.getText()+"»");
+            button.setGravity(Gravity.CENTER);boolean active=a.toolsTab.equals(tab);button.setSelected(active);button.setBackground(Studio.ripple(a,active?0xff36354a:android.graphics.Color.TRANSPARENT,10));button.setTag("tool_tab_"+tab);button.setContentDescription("Вкладка «"+button.getText()+"»");
             button.setOnClickListener(v->{a.toolsTab=tab;a.refreshTools();});ToolbarMotion.press(a,button);
             tabs.addView(button,new LinearLayout.LayoutParams(-1,a.dp(28)));
         }
@@ -19,10 +19,12 @@ final class GuideStudio {
         if(a.body==null)return;
         for(String tab:new String[]{"ink","guides"}){
             TextView button=a.body.findViewWithTag("tool_tab_"+tab);if(button==null)continue;
-            boolean selected=a.toolsTab.equals(tab);button.setSelected(selected);
-            if(tab.equals("guides"))button.setText(a.canvas!=null&&!a.canvas.guideMode.equals("none")?"Чертёж ·":"Чертёж");
-            button.setTextColor(selected?Studio.ACCENT:Studio.MUTED);
-            button.setBackground(Studio.ripple(a,selected?0xff36354a:android.graphics.Color.TRANSPARENT,10));
+            boolean selected=a.toolsTab.equals(tab),selectionChanged=button.isSelected()!=selected;
+            if(selectionChanged)button.setSelected(selected);
+            if(tab.equals("guides")){String label=a.canvas!=null&&!a.canvas.guideMode.equals("none")?"Чертёж ·":"Чертёж";if(!android.text.TextUtils.equals(button.getText(),label))button.setText(label);}
+            int textColor=selected?Studio.ACCENT:Studio.MUTED;
+            if(button.getCurrentTextColor()!=textColor)button.setTextColor(textColor);
+            if(selectionChanged||button.getBackground()==null)button.setBackground(Studio.ripple(a,selected?0xff36354a:android.graphics.Color.TRANSPARENT,10));
         }
     }
     static String selected(NotesView v){return v.guideMode.equals("ruler")?"line":v.guideMode.equals("compass")?"compass":"";}

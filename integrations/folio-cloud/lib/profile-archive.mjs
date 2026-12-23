@@ -2,11 +2,13 @@
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const FORMAT = 'folio-handwriting-portable-v1', ITERATIONS = 310000;
 const BAD_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
-const to64 = bytes => { let s=''; for (let i=0;i<bytes.length;i+=8192) s+=String.fromCharCode(...bytes.subarray(i,i+8192)); return btoa(s).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,''); };
+const to64 = bytes => { let s=''; for (let i=0;i<bytes.length;i+=8192) s+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192)); return btoa(s).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,''); };
 const from64 = value => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('Повреждён файл почерка');
   const s=value.replaceAll('-','+').replaceAll('_','/');
-  return Uint8Array.from(atob(s+'='.repeat((4-s.length%4)%4)), c=>c.charCodeAt(0));
+  const raw=atob(s+'='.repeat((4-s.length%4)%4)), bytes=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+  return bytes;
 };
 
 export function validateProfile(profile) {

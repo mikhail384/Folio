@@ -2,29 +2,60 @@ import SwiftUI
 
 struct WelcomeView:View {
     let done:()->Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page=0
-    let slides:[(String,String,String)] = [
-        ("Мысли без границ","Расширяйте холст двумя пальцами. Места хватит для любой идеи.","arrow.up.left.and.arrow.down.right"),
-        ("Почувствуйте штрих","Нажим и наклон меняют живую кисть. Pencil Pro добавляет вращение.","paintbrush.pointed.fill"),
-        ("Инструменты рядом","Сожмите Pencil Pro, чтобы открыть круговой пенал возле наконечника.","circle.hexagongrid"),
-        ("Два касания — и назад","Коснитесь экрана двумя пальцами, чтобы отменить последнее действие.","arrow.uturn.backward"),
-        ("Всё останется с вами","Folio сохраняет тетрадь автоматически. Экспортируйте копию в Файлы.","checkmark.seal")]
+    // Native iPad features only; Android's layer/AI handwriting workflows aren't promised here.
+    let slides:[(String,String,String,Int)] = [
+        ("ХОЛСТ","Места хватит для мысли","Передвигайте лист пальцами, сведите или разведите два пальца для изменения масштаба. В бесконечной тетради Folio расширяет рабочую область.",0),
+        ("ПЕРО","Пишите так, как удобно вам","Нажим и наклон влияют на штрих на поддерживаемом Apple Pencil. Рисование пальцем можно включить в «Мастерской».",1),
+        ("ЖЕСТЫ","Инструменты у наконечника","На поддерживаемых моделях настройте двойной тап или сжатие Pencil Pro в «Мастерской». Например, откройте круговой пенал с инструментами и цветами.",2),
+        ("ИСТОРИЯ","Один шаг назад или вперёд","Коротко коснитесь экрана двумя пальцами одновременно, чтобы отменить действие. Кнопки отмены и повтора возвращают нужный шаг.",3),
+        ("ЛАСТИК","Выберите способ стирания","В параметрах ластика есть «По кругу» и «Штрих целиком». При поддержке наведения можно видеть наконечник перед касанием.",5),
+        ("ФАЙЛЫ","Сохраните идеи в нужном формате","Импортируйте PDF или изображение через библиотеку: PDF станет фоновыми растровыми страницами. Экспортируйте редактируемую .folioipad, PDF со всеми страницами или PNG текущей страницы.",4)]
     var body:some View {
         VStack(spacing:0) {
-            HStack { Text("Folio").font(.system(size:24,weight:.semibold,design:.rounded)); Spacer(); Button("Пропустить",action:done).accessibilityIdentifier("skipWelcome") }.padding(30)
+            HStack {
+                Text("Folio").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Пропустить",action:done).accessibilityIdentifier("skipWelcome")
+            }.padding(.horizontal,24).padding(.vertical,16)
             TabView(selection:$page) {
                 ForEach(slides.indices,id:\.self) { i in
-                    VStack(spacing:28) {
-                        FeatureAnimation(feature:i).frame(maxWidth:520).frame(height:300).padding(.horizontal,40)
-                        Text(slides[i].0).font(.system(size:38,weight:.semibold,design:.rounded)).multilineTextAlignment(.center)
-                        Text(slides[i].1).font(.system(size:20)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth:510).padding(.horizontal,30)
-                    }.tag(i).padding(.bottom,50)
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:22) {
+                            FeatureAnimation(feature:slides[i].3).frame(height:260).accessibilityHidden(true)
+                            VStack(alignment:.leading,spacing:12) {
+                                Text(String(format:"%02d / %02d · %@",i+1,slides.count,slides[i].0))
+                                    .font(.caption.weight(.semibold)).tracking(1).foregroundStyle(Color(uiColor:FolioTheme.accent))
+                                Text(slides[i].1).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                                Text(slides[i].2).font(.title3).foregroundStyle(.primary).fixedSize(horizontal:false,vertical:true)
+                            }.frame(maxWidth:.infinity,alignment:.leading).padding(24)
+                                .background(.white,in:RoundedRectangle(cornerRadius:26))
+                        }.frame(maxWidth:620).padding(.horizontal,24).padding(.vertical,16)
+                            .frame(maxWidth:.infinity)
+                    }.tag(i)
                 }
-            }.tabViewStyle(.page(indexDisplayMode:.always))
-            Button { if page == slides.count-1 { done() } else { withAnimation(.spring(response:0.5,dampingFraction:0.85)) { page+=1 } } } label: {
-                HStack { Text(page == slides.count-1 ? "Открыть Folio":"Продолжить"); Image(systemName:"arrow.right") }.font(.headline).frame(width:270,height:58)
-            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).padding(.bottom,48)
+            }.tabViewStyle(.page(indexDisplayMode:.never))
+            VStack(spacing:12) {
+                HStack(spacing:5) {
+                    ForEach(slides.indices,id:\.self){ i in
+                        Capsule().fill(i<=page ? Color(uiColor:FolioTheme.accent):Color(uiColor:.systemGray4)).frame(height:4)
+                    }
+                }.accessibilityHidden(true)
+                HStack {
+                    Button { go(page-1) } label: { Text("Назад").frame(maxWidth:.infinity,minHeight:44) }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(page==0)
+                    Button { if page==slides.count-1 { done() } else { go(page+1) } } label: {
+                        Text(page==slides.count-1 ? "Открыть Folio":"Продолжить").frame(maxWidth:.infinity,minHeight:44)
+                    }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                }
+            }.frame(maxWidth:620).padding(.horizontal,24).padding(.bottom,20)
         }.background(Color(uiColor:FolioTheme.paper)).tint(Color(uiColor:FolioTheme.accent))
+    }
+    private func go(_ index:Int){
+        guard slides.indices.contains(index) else { return }
+        if reduceMotion { page=index }
+        else { withAnimation(.easeInOut(duration:0.22)) { page=index } }
     }
 }
 
@@ -53,12 +84,16 @@ struct FeatureAnimation:View {
             } else if feature == 3 {
                 WaveShape().trim(from:0,to:animate ? 0:1).stroke(Color(uiColor:FolioTheme.accent),style:StrokeStyle(lineWidth:5,lineCap:.round)).padding(65)
                 HStack(spacing:18) { Circle().frame(width:34); Circle().frame(width:34) }.foregroundStyle(Color(uiColor:FolioTheme.accent).opacity(0.18)).scaleEffect(animate ? 0.9:1.1)
+            } else if feature == 5 {
+                WaveShape().trim(from:0,to:1).stroke(Color(uiColor:FolioTheme.accent),style:StrokeStyle(lineWidth:9,lineCap:.round)).padding(65)
+                Circle().fill(.white).overlay(Circle().stroke(Color(uiColor:FolioTheme.accent),lineWidth:1)).frame(width:52,height:52).offset(x:animate ? 76:-76,y:0)
+                Image(systemName:"eraser").font(.system(size:36)).offset(x:animate ? 76:-76,y:-32)
             } else {
                 Image(systemName:"checkmark.seal").font(.system(size:94,weight:.ultraLight)).scaleEffect(animate ? 1:0.7).opacity(animate ? 1:0.4)
                 ForEach(0..<3) { i in Circle().stroke(Color(uiColor:FolioTheme.accent).opacity(0.1),lineWidth:1).frame(width:CGFloat(145+i*36),height:CGFloat(145+i*36)).scaleEffect(animate ? 1.1:0.9) }
             }
         }.foregroundStyle(Color(uiColor:FolioTheme.accent))
-        .onAppear { if reduceMotion { animate=true } else { withAnimation(.easeInOut(duration:2).repeatForever(autoreverses:true)) { animate=true } } }
+        .onAppear { if reduceMotion { animate=true } else { withAnimation(.easeInOut(duration:0.65)) { animate=true } } }
         .onDisappear { animate=false }
     }
 }

@@ -128,13 +128,17 @@ enum DocumentIO {
         let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
         try renderer.writePDF(to: dest) { context in
             for page in note.pages {
-                let drawing = drawings[page.id] ?? PKDrawing()
-                let rect = exportRect(page, drawing: drawing)
-                let factor = min(1, 2400 / max(rect.width, rect.height))
-                let bounds = CGRect(origin: .zero, size: CGSize(width: rect.width * factor, height: rect.height * factor))
-                context.beginPage(withBounds: bounds, pageInfo: [:])
-                let background = page.backgroundFile.flatMap { UIImage(contentsOfFile: directory.appendingPathComponent($0).path) }
-                image(page: page, drawing: drawing, background: background, rect: rect, scale: factor).draw(in: bounds)
+                // Don't retain autoreleased image intermediates from every PDF page until
+                // the entire export returns. Keep the existing raster scale and composition.
+                autoreleasepool {
+                    let drawing = drawings[page.id] ?? PKDrawing()
+                    let rect = exportRect(page, drawing: drawing)
+                    let factor = min(1, 2400 / max(rect.width, rect.height))
+                    let bounds = CGRect(origin: .zero, size: CGSize(width: rect.width * factor, height: rect.height * factor))
+                    context.beginPage(withBounds: bounds, pageInfo: [:])
+                    let background = page.backgroundFile.flatMap { UIImage(contentsOfFile: directory.appendingPathComponent($0).path) }
+                    image(page: page, drawing: drawing, background: background, rect: rect, scale: factor).draw(in: bounds)
+                }
             }
         }
         return dest

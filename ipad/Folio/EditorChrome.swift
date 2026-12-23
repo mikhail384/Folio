@@ -67,18 +67,30 @@ extension EditorController {
         }
         refreshChrome()
     }
-    func refreshChrome() {
-        titleButton.setTitle(note.title,for:.normal); pageButton.setTitle("\(note.current+1) / \(note.pages.count)",for:.normal); pageMenu()
+    func refreshChrome(updatePageMenu:Bool=false) {
+        if titleButton.title(for:.normal) != note.title { titleButton.setTitle(note.title,for:.normal) }
+        let pageTitle="\(note.current+1) / \(note.pages.count)"
+        if pageButton.title(for:.normal) != pageTitle { pageButton.setTitle(pageTitle,for:.normal) }
+        // Ink commits and pen color updates do not alter the page menu.
+        if updatePageMenu || pageButton.menu == nil { pageMenu() }
         for (item,b) in toolButtons {
-            b.isSelected=item == tool; b.accessibilityTraits=item == tool ? [.button,.selected]:[.button]
+            let selected=item == tool
+            if b.isSelected != selected { b.isSelected=selected; b.accessibilityTraits=selected ? [.button,.selected]:[.button] }
             toolGlyphs[item]?.color=store.preferences.style(for:item).color
-            FolioTheme.animate { b.backgroundColor=item == self.tool ? FolioTheme.accent.withAlphaComponent(0.12):.clear; b.transform=item == self.tool ? CGAffineTransform(translationX:0,y:-3):.identity }
+            let background=selected ? FolioTheme.accent.withAlphaComponent(0.12):UIColor.clear
+            let transform=selected ? CGAffineTransform(translationX:0,y:-3):.identity
+            if b.backgroundColor != background || b.transform != transform {
+                FolioTheme.animate { b.backgroundColor=background; b.transform=transform }
+            }
         }
         let style=store.preferences.style(for:tool)
         for (i,b) in colorButtons.enumerated() {
-            b.backgroundColor=style.colors[i].ui; b.layer.borderColor=(i == style.selected ? FolioTheme.accent:UIColor.white).cgColor
-            b.isEnabled=tool.hasColor; b.alpha=tool.hasColor ? 1:0.25
-            b.accessibilityTraits=i == style.selected ? [.button,.selected]:[.button]
+            let background=style.colors[i].ui, border=(i == style.selected ? FolioTheme.accent:UIColor.white).cgColor
+            if b.backgroundColor != background { b.backgroundColor=background }
+            if b.layer.borderColor != border { b.layer.borderColor=border }
+            if b.isEnabled != tool.hasColor { b.isEnabled=tool.hasColor; b.alpha=tool.hasColor ? 1:0.25 }
+            let traits:UIAccessibilityTraits=i == style.selected ? [.button,.selected]:[.button]
+            if b.accessibilityTraits != traits { b.accessibilityTraits=traits }
         }
     }
     func select(_ next:FolioTool) {
@@ -156,8 +168,12 @@ extension EditorController {
     }
     func changePage(_ delta:Int) { let next=note.current+delta; guard note.pages.indices.contains(next) else { return }; rememberPage(); note.current=next; loadPage(); scheduleSave() }
     func pageMenu() {
-        let actions=note.pages.enumerated().map { i,p in UIAction(title:"\(p.bookmark ? "★ " : "")Страница \(i+1)",state:i == note.current ? .on:.off) { _ in self.changePage(i-self.note.current) } }
-        let bookmark=UIAction(title:page.bookmark ? "Убрать закладку":"Добавить закладку",image:UIImage(systemName:"bookmark")) { _ in var p=self.page; p.bookmark.toggle(); self.page=p; self.scheduleSave() }
+        let actions=note.pages.enumerated().map { i,p in UIAction(title:"\(p.bookmark ? "★ " : "")Страница \(i+1)",state:i == note.current ? .on:.off) { [weak self] _ in
+            guard let self else { return }; self.changePage(i-self.note.current)
+        } }
+        let bookmark=UIAction(title:page.bookmark ? "Убрать закладку":"Добавить закладку",image:UIImage(systemName:"bookmark")) { [weak self] _ in
+            guard let self else { return }; var p=self.page; p.bookmark.toggle(); self.page=p; self.pageMenu(); self.scheduleSave()
+        }
         pageButton.menu=UIMenu(children:[bookmark,UIMenu(title:"",options:.displayInline,children:actions)]); pageButton.showsMenuAsPrimaryAction=true
     }
     func openPageSettings() {

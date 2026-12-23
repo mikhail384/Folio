@@ -1,13 +1,13 @@
 // Private Sites service boundary + per-channel role authentication + encrypted payloads.
 const enc=new TextEncoder(),dec=new TextDecoder();
 export const b64=bytes=>btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
-export function unb64(text){if(typeof text!=='string'||!/^[A-Za-z0-9_-]+$/.test(text))throw new Error('Invalid encoding');const s=text.replaceAll('-','+').replaceAll('_','/');return Uint8Array.from(atob(s+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));}
+export function unb64(text){if(typeof text!=='string'||!/^[A-Za-z0-9_-]+$/.test(text))throw new Error('Invalid encoding');const s=text.replaceAll('-','+').replaceAll('_','/');const raw=atob(s+'='.repeat((4-s.length%4)%4)),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return bytes;}
 // Chunked conversion avoids spreading large snapshots into the JS argument stack.
-export function encode(bytes){let out='';for(let i=0;i<bytes.length;i+=8192)out+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(out).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');}
+export function encode(bytes){let out='';for(let i=0;i<bytes.length;i+=8192)out+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));return btoa(out).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');}
 export async function digest(value){return encode(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(value))));}
 async function aes(key){return crypto.subtle.importKey('raw',unb64(key),'AES-GCM',false,['encrypt','decrypt']);}
 export async function seal(key,value,aad){const iv=crypto.getRandomValues(new Uint8Array(12));const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(aad)},await aes(key),enc.encode(JSON.stringify(value)));return {iv:encode(iv),data:encode(new Uint8Array(data))};}
-export async function open(key,value,aad){if(!value||unb64(value.iv).length!==12)throw new Error('Invalid encryption envelope');return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(value.iv),additionalData:enc.encode(aad)},await aes(key),unb64(value.data))));}
+export async function open(key,value,aad){if(!value)throw new Error('Invalid encryption envelope');const iv=unb64(value.iv);if(iv.length!==12)throw new Error('Invalid encryption envelope');return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:enc.encode(aad)},await aes(key),unb64(value.data))));}
 export async function roleToken(key,role,channel){const h=await crypto.subtle.importKey('raw',unb64(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);return encode(new Uint8Array(await crypto.subtle.sign('HMAC',h,enc.encode('folio-'+role+':'+channel))));}
 const equal=(a,b)=>{if(a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;};
 export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}

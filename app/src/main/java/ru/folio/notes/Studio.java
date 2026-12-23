@@ -76,10 +76,10 @@ final class Studio {
             }};card.getViewTreeObserver().addOnPreDrawListener(firstDraw);
         }
         void removeFirstDraw(){if(firstDraw!=null&&card!=null&&card.getViewTreeObserver().isAlive())card.getViewTreeObserver().removeOnPreDrawListener(firstDraw);firstDraw=null;}
-        void childOpacity(float alpha){for(int i=0;i<card.getChildCount();i++)card.getChildAt(i).setAlpha(alpha);}
+        void childOpacity(float alpha){for(int i=0;i<card.getChildCount();i++){View child=card.getChildAt(i);if(child.getAlpha()!=alpha)child.setAlpha(alpha);}}
         void applyOpening(float t){
             entranceFraction=t;float expand=PopoverMotion.expansion(t);
-            if(spec.compact){card.setScaleX(PopoverMotion.lerp(sourceScaleX,1,expand));card.setScaleY(PopoverMotion.lerp(sourceScaleY,1,expand));card.setTranslationX(sourceDx*(1-expand));card.setTranslationY(sourceDy*(1-expand));if(glass!=null){glass.radius(PopoverMotion.lerp(Math.min(targetWidth,targetHeight)/2f,a.dp(26),PopoverMotion.corner(t)));card.invalidateOutline();}}
+            if(spec.compact){card.setScaleX(PopoverMotion.lerp(sourceScaleX,1,expand));card.setScaleY(PopoverMotion.lerp(sourceScaleY,1,expand));card.setTranslationX(sourceDx*(1-expand));card.setTranslationY(sourceDy*(1-expand));if(glass!=null&&glass.radius(PopoverMotion.lerp(Math.min(targetWidth,targetHeight)/2f,a.dp(26),PopoverMotion.corner(t))))card.invalidateOutline();}
             else {card.setPivotX(card.getWidth()/2f);card.setPivotY(card.getHeight()*.65f);card.setScaleX(.88f+.12f*expand);card.setScaleY(.88f+.12f*expand);card.setTranslationY(a.dp(24)*(1-expand));}
             card.setAlpha(PopoverMotion.opacity(t));childOpacity(PopoverMotion.content(t));
         }
@@ -90,7 +90,7 @@ final class Studio {
             if(leaving)return;leaving=true;clock.cancel();removeFirstDraw();
             if(card==null||card.getVisibility()!=View.VISIBLE||!a.prefs.getBoolean("card_motion",true)||a.isFinishing()||a.isDestroyed()){finishDismiss();return;}
             card.setLayerType(View.LAYER_TYPE_HARDWARE,null);float sx=card.getScaleX(),sy=card.getScaleY(),dx=card.getTranslationX(),dy=card.getTranslationY(),alpha=card.getAlpha(),child=card.getChildCount()>0?card.getChildAt(0).getAlpha():1,radius=glass==null?0:glass.radius;
-            clock.start(PopoverMotion.CLOSE_MS,t->{float k=PopoverMotion.closing(t);card.setAlpha(alpha*(1-k));childOpacity(child*(1-Math.min(1,t*2.7f)));card.setScaleX(PopoverMotion.lerp(sx,spec.compact?sourceScaleX:.9f,k));card.setScaleY(PopoverMotion.lerp(sy,spec.compact?sourceScaleY:.9f,k));card.setTranslationX(PopoverMotion.lerp(dx,spec.compact?sourceDx:0,k));card.setTranslationY(PopoverMotion.lerp(dy,spec.compact?sourceDy:a.dp(22),k));if(glass!=null){glass.radius(PopoverMotion.lerp(radius,Math.min(targetWidth,targetHeight)/2f,k));card.invalidateOutline();}},this::finishDismiss);
+            clock.start(PopoverMotion.CLOSE_MS,t->{float k=PopoverMotion.closing(t);card.setAlpha(alpha*(1-k));childOpacity(child*(1-Math.min(1,t*2.7f)));card.setScaleX(PopoverMotion.lerp(sx,spec.compact?sourceScaleX:.9f,k));card.setScaleY(PopoverMotion.lerp(sy,spec.compact?sourceScaleY:.9f,k));card.setTranslationX(PopoverMotion.lerp(dx,spec.compact?sourceDx:0,k));card.setTranslationY(PopoverMotion.lerp(dy,spec.compact?sourceDy:a.dp(22),k));if(glass!=null&&glass.radius(PopoverMotion.lerp(radius,Math.min(targetWidth,targetHeight)/2f,k)))card.invalidateOutline();},this::finishDismiss);
         }
         void dismissThen(Runnable action){if(leaving)return;afterDismiss=action;dismiss();}
         void finishDismiss(){if(card!=null)card.setLayerType(View.LAYER_TYPE_NONE,null);super.dismiss();Runnable next=afterDismiss;afterDismiss=null;if(next!=null&&a.resumed&&!a.isFinishing()&&!a.isDestroyed())next.run();}

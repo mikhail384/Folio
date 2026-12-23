@@ -50,17 +50,16 @@ public final class PersonalHandwritingPreviewDeviceTests extends Instrumentation
 
             File directory=new File(activity.getExternalFilesDir(null),"qa");
             if(!directory.isDirectory()&&!directory.mkdirs())throw new IllegalStateException("Cannot create QA output folder");
-            String exported=exportAllowedInk(activity,directory).getAbsolutePath();
             File report=new File(directory,"personal-handwriting-preview.txt");
             try(PrintWriter out=new PrintWriter(new OutputStreamWriter(new FileOutputStream(report),StandardCharsets.UTF_8))){
                 out.println(model.summary());
                 out.println("localCalibrationLetters="+localLetterSamples+" localCalibrationWords="+localWordSamples+" permittedNotebooks="+permittedNotebooks+" permittedInkStrokes="+permittedStrokes);
-                if(!exported.isEmpty())out.println("authorizedInkExport="+exported);
                 out.println("xHeight="+model.xHeight+" letterGap="+model.letterGap);
                 if(generated==null){out.println("No complete preview phrase; missing="+model.missingFor(candidates[0]));}
-                else {out.println("Generated from fresh glyph variants: "+selected);out.println("strokeCount="+generated.strokes.size()+" bounds="+generated.left+","+generated.top+","+generated.right+","+generated.bottom);}
+                else {out.println("Generated from fresh glyph variants: "+selected);out.println("strokeCount="+generated.strokes.size()+" syntheticGlyphCount="+generated.generatedGlyphs.size()+" bounds="+generated.left+","+generated.top+","+generated.right+","+generated.bottom);}
             }
-            if(generated==null){result.putString("stream","PROFILE: "+model.summary()+"\nLOCAL CALIBRATION: "+localLetterSamples+" letters, "+localWordSamples+" words\nPERMITTED NOTEBOOKS: "+permittedNotebooks+"; ink strokes: "+permittedStrokes+"\nMISSING: "+model.missingFor(candidates[0])+(exported.isEmpty()?"":"\nEXPORTED PERMITTED INK: "+exported)+"\nREPORT: "+report.getAbsolutePath());finish(outcome,result);return;}
+            if(generated==null){result.putString("stream","FAIL: no complete preview phrase\nPROFILE: "+model.summary()+"\nLOCAL CALIBRATION: "+localLetterSamples+" letters, "+localWordSamples+" words\nPERMITTED NOTEBOOKS: "+permittedNotebooks+"; ink strokes: "+permittedStrokes+"\nMISSING: "+model.missingFor(candidates[0])+"\nREPORT: "+report.getAbsolutePath());finish(outcome,result);return;}
+            if(generated.generatedGlyphs.isEmpty())throw new IllegalStateException("Preview unexpectedly skipped all generated glyphs");
 
             Bitmap preview=Bitmap.createBitmap(3900,450,Bitmap.Config.ARGB_8888);
             try{
@@ -70,25 +69,10 @@ public final class PersonalHandwritingPreviewDeviceTests extends Instrumentation
                 canvas.restore();
                 try(FileOutputStream output=new FileOutputStream(new File(directory,"personal-handwriting-preview.png"))){preview.compress(Bitmap.CompressFormat.PNG,100,output);}
             }finally{preview.recycle();}
-            result.putString("stream","PASS: private corpus loaded; generated a new vector phrase without writing to a notebook.\nPROFILE: "+model.summary()+"\nLOCAL CALIBRATION: "+localLetterSamples+" letters, "+localWordSamples+" words\nPERMITTED NOTEBOOKS: "+permittedNotebooks+"; ink strokes: "+permittedStrokes+"\nGAP: "+model.letterGap+" / xHeight "+model.xHeight+"\nTEXT: "+selected+"\nSTROKES: "+generated.strokes.size()+"\nPNG: "+new File(directory,"personal-handwriting-preview.png").getAbsolutePath());
+            result.putString("stream","PASS: private corpus loaded; a complete personal-style vector phrase was generated without writing to a notebook.\nPROFILE: "+model.summary()+"\nLOCAL CALIBRATION: "+localLetterSamples+" letters, "+localWordSamples+" words\nPERMITTED NOTEBOOKS: "+permittedNotebooks+"; ink strokes: "+permittedStrokes+"\nGAP: "+model.letterGap+" / xHeight "+model.xHeight+"\nTEXT: "+selected+"\nSTROKES: "+generated.strokes.size()+"\nSYNTHETIC GLYPHS: "+generated.generatedGlyphs.size()+"\nPNG: "+new File(directory,"personal-handwriting-preview.png").getAbsolutePath());
             outcome=Activity.RESULT_OK;
         }catch(Throwable failure){StringWriter trace=new StringWriter();failure.printStackTrace(new PrintWriter(trace));result.putString("stream","FAIL: "+trace);}
         finish(outcome,result);
     }
 
-    private static File exportAllowedInk(MainActivity activity,File directory)throws Exception{
-        JSONObject root=new JSONObject().put("format","folio-approved-handwriting-v1");org.json.JSONArray documents=new org.json.JSONArray();int strokesWritten=0;
-        for(String id:activity.store.learningIds(activity.prefs)){
-            Ink.Doc doc=activity.store.loadForLearning(id,activity.prefs);if(doc==null)continue;
-            JSONObject notebook=new JSONObject().put("id",id);org.json.JSONArray pages=new org.json.JSONArray();
-            for(Ink.Page page:doc.pages){org.json.JSONArray ink=new org.json.JSONArray();
-                for(Ink.Stroke stroke:page.strokes){if(stroke.action.startsWith("ai:")||"eraser".equals(stroke.tool)||"text".equals(stroke.tool))continue;if(!"pen".equals(stroke.tool)&&!"fountain".equals(stroke.tool)&&!"pencil".equals(stroke.tool)&&!"brush".equals(stroke.tool))continue;ink.put(stroke.json());strokesWritten++;}
-                if(ink.length()>0)pages.put(new JSONObject().put("id",page.id).put("width",page.width).put("height",page.height).put("infinite",page.infinite).put("strokes",ink));
-            }
-            if(pages.length()>0){notebook.put("pages",pages);documents.put(notebook);}
-        }
-        root.put("documents",documents).put("stroke_count",strokesWritten);
-        File output=new File(directory,"allowed-handwriting-ink.json");try(FileWriter writer=new FileWriter(output,false)){writer.write(root.toString());writer.flush();}
-        return output;
-    }
 }

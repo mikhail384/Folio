@@ -33,13 +33,13 @@ final class AiLearningCore {
     static String sampleId(String doc,String page,String text,JSONArray strokes)throws Exception{return hash(doc+"\n"+page+"\n"+text+"\n"+strokes.toString()).substring(0,32);}
     static final class Tile{
         final ArrayList<Ink.Stroke> strokes=new ArrayList<>();float l=Float.MAX_VALUE,t=Float.MAX_VALUE,r=-Float.MAX_VALUE,b=-Float.MAX_VALUE;
-        void add(Ink.Stroke s){float[] x=s.bounds();l=Math.min(l,x[0]);t=Math.min(t,x[1]);r=Math.max(r,x[2]);b=Math.max(b,x[3]);strokes.add(s);}
+        void add(Ink.Stroke s,float[] bounds){l=Math.min(l,bounds[0]);t=Math.min(t,bounds[1]);r=Math.max(r,bounds[2]);b=Math.max(b,bounds[3]);strokes.add(s);}
     }
     static ArrayList<Tile> tiles(Ink.Page page){
         LinkedHashMap<String,Tile> result=new LinkedHashMap<>();for(Ink.Stroke s:page.strokes)if(eligible(page,s)){
             float[] b=s.bounds();if(b[2]-b[0]>TILE*1.5f||b[3]-b[1]>TILE*1.5f)continue;
             int x=(int)Math.floor(((double)b[0]+b[2])*.5/TILE),y=(int)Math.floor(((double)b[1]+b[3])*.5/TILE),part=0;String key=x+":"+y+":"+part;
-            Tile tile=result.get(key);while(tile!=null&&tile.strokes.size()>=4000){key=x+":"+y+":"+(++part);tile=result.get(key);}if(tile==null){tile=new Tile();result.put(key,tile);}tile.add(s);
+            Tile tile=result.get(key);while(tile!=null&&tile.strokes.size()>=4000){key=x+":"+y+":"+(++part);tile=result.get(key);}if(tile==null){tile=new Tile();result.put(key,tile);}tile.add(s,b);
         }return new ArrayList<>(result.values());
     }
 }

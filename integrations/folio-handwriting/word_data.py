@@ -29,22 +29,23 @@ def trajectory(paths,flip=False,count=POINTS):
     if values.ndim!=2 or values.shape[1]!=3 or len(values)<2 or not np.isfinite(values).all():raise ValueError('invalid points')
     lo=values[:,:2].min(axis=0);hi=values[:,:2].max(axis=0);width,height=hi-lo
     if width<.1 or height<1e-3 or not .02<=float(width/height)<=60:raise ValueError('invalid bounds')
-    normalized=[];lengths=[]
+    normalized=[];lengths=[];deltas=[]
     for path in paths:
         p=path.copy();p[:,0]=(p[:,0]-lo[0])/width;p[:,1]=((hi[1]-p[:,1]) if flip else (p[:,1]-lo[1]))/height
         p[:,2]=np.clip(p[:,2],.021,2)/2;normalized.append(p)
-        lengths.append(max(float(np.linalg.norm(np.diff(p[:,:2],axis=0),axis=1).sum()),.025))
+        delta=np.linalg.norm(np.diff(p[:,:2],axis=0),axis=1);deltas.append(delta)
+        lengths.append(max(float(delta.sum()),.025))
     raw=(count-2*len(paths))*np.asarray(lengths)/sum(lengths);extra=np.floor(raw).astype(int)
     for i in np.argsort(-(raw-extra))[:count-2*len(paths)-int(extra.sum())]:extra[i]+=1
-    result=[]
-    for path,n in zip(normalized,extra+2):
-        dist=np.concatenate([[0.],np.cumsum(np.linalg.norm(np.diff(path[:,:2],axis=0),axis=1))])
+    result=np.empty((count,4),dtype=np.float32);result[:,3]=0;start=0
+    for path,delta,n in zip(normalized,deltas,extra+2):
+        dist=np.concatenate([[0.],np.cumsum(delta)])
         if dist[-1]<1e-8:sample=np.repeat(path[:1],int(n),axis=0)
         else:
             grid=np.linspace(0,dist[-1],int(n));sample=np.column_stack([np.interp(grid,dist,path[:,axis]) for axis in range(3)])
-        end=np.zeros((int(n),1),dtype=np.float32);end[-1]=1
-        result.extend(np.column_stack([sample,end]))
-    return np.asarray(result,dtype=np.float32),math.log(float(width/height))
+        end=start+int(n);result[start:end,:3]=sample;result[end-1,3]=1;start=end
+    if start!=count:raise ValueError('invalid resampled ink length')
+    return result,math.log(float(width/height))
 
 
 def public(archive):

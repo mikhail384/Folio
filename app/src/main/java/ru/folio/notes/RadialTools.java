@@ -2,7 +2,7 @@ package ru.folio.notes;
 
 import java.util.*;
 
-/** Eight generous targets per page; the complete toolbar order is preserved. */
+/** Adaptive targets per page; the complete toolbar order is preserved. */
 final class RadialTools {
     static final int PAGE_SIZE=12,PAGER=16;
     private List<String> order=Collections.emptyList();int page;

@@ -27,6 +27,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 /** ChatGPT conversation surface inside Folio; requests use the user-authorized ChatGPT plan. */
@@ -45,7 +46,7 @@ final class ChatGPTStudio {
         Message(String role,String text,String image,boolean localCanvasAction){this.role=role;this.text=text;this.image=image;this.localCanvasAction=localCanvasAction;}
     }
 
-    private static final class Window {
+    static final class Window {
         final MainActivity a;
         final LinearLayout root,transcript;
         final ScrollView transcriptScroll;
@@ -60,8 +61,11 @@ final class ChatGPTStudio {
         String selectedModel="";
         boolean sending;
         boolean handwritingLoading;
+        boolean handwritingRefreshAfterLoad;
+        boolean pendingCanvasOutput;
+        boolean pendingPersonalOutput;
         PersonalHandwriting.Model handwritingModel;
-        String canvasWriteFailure="";
+        String canvasWriteFailure="",canvasWriteNotice="";
         String pendingDocument="",pendingPage="";
         TextView activeReply;
 
@@ -77,13 +81,13 @@ final class ChatGPTStudio {
             switchAccountButton=Studio.button(a,"Выбрать аккаунт ChatGPT",false,this::switchAccount);switchAccountButton.setTextSize(10);LinearLayout.LayoutParams switchLp=new LinearLayout.LayoutParams(-2,-2);switchLp.topMargin=a.dp(4);root.addView(switchAccountButton,switchLp);
 
             LinearLayout mode=a.row();mode.setGravity(Gravity.CENTER_VERTICAL);a.pad(mode,12,9);mode.setBackground(Studio.surface(Studio.CARD,16,a.getResources().getDisplayMetrics().density));
-            LinearLayout modeText=a.column();modeText.addView(a.text("Писать ответы на холст",13,Studio.TEXT,true));TextView modeHint=a.text("Выкл. — ответ здесь · вкл. — на странице. «Напиши на холсте…» срабатывает отдельно.",10,Studio.MUTED,false);modeHint.setLineSpacing(a.dp(2),1);LinearLayout.LayoutParams mh=new LinearLayout.LayoutParams(-1,-2);mh.topMargin=a.dp(3);modeText.addView(modeHint,mh);mode.addView(modeText,new LinearLayout.LayoutParams(0,-2,1));
+            LinearLayout modeText=a.column();modeText.addView(a.text("Писать ответы на холст",13,Studio.TEXT,true));TextView modeHint=a.text("Выкл. — ответ в чате · вкл. — стандартный текст Folio. Включите «Мой почерк» вместе с этим переключателем для рукописных штрихов.",10,Studio.MUTED,false);modeHint.setLineSpacing(a.dp(2),1);LinearLayout.LayoutParams mh=new LinearLayout.LayoutParams(-1,-2);mh.topMargin=a.dp(3);modeText.addView(modeHint,mh);mode.addView(modeText,new LinearLayout.LayoutParams(0,-2,1));
             writeOnCanvas=new Studio.Toggle(a,a.prefs.getBoolean("chatgpt_canvas_output",false),on->{a.prefs.edit().putBoolean("chatgpt_canvas_output",on).apply();if(handwritingOnCanvas!=null){handwritingOnCanvas.setEnabled(on&&a.canvas!=null&&a.canvas.page!=null);if(on&&handwritingOnCanvas.checked)ensureHandwritingModel();}});
             writeOnCanvas.setEnabled(a.canvas!=null&&a.canvas.page!=null);mode.addView(writeOnCanvas,new LinearLayout.LayoutParams(a.dp(50),a.dp(44)));root.addView(mode);
             LinearLayout.LayoutParams mp=(LinearLayout.LayoutParams)mode.getLayoutParams();mp.topMargin=a.dp(9);mode.setLayoutParams(mp);
 
             LinearLayout handwriting=a.row();handwriting.setGravity(Gravity.CENTER_VERTICAL);a.pad(handwriting,12,8);handwriting.setBackground(Studio.surface(Studio.CARD,16,a.getResources().getDisplayMetrics().density));
-            LinearLayout handwritingText=a.column();handwritingText.addView(a.text("Мой почерк",13,Studio.TEXT,true));handwritingStatus=a.text("Создаёт новые штрихи по сохранённым буквам",10,Studio.MUTED,false);handwritingStatus.setLineSpacing(a.dp(2),1);LinearLayout.LayoutParams hs=new LinearLayout.LayoutParams(-1,-2);hs.topMargin=a.dp(3);handwritingText.addView(handwritingStatus,hs);handwriting.addView(handwritingText,new LinearLayout.LayoutParams(0,-2,1));
+            LinearLayout handwritingText=a.column();handwritingText.addView(a.text("Мой почерк",13,Studio.TEXT,true));handwritingStatus=a.text("Настоящие образцы в приоритете; недостающие знаки генерируются и помечаются",10,Studio.MUTED,false);handwritingStatus.setLineSpacing(a.dp(2),1);LinearLayout.LayoutParams hs=new LinearLayout.LayoutParams(-1,-2);hs.topMargin=a.dp(3);handwritingText.addView(handwritingStatus,hs);handwriting.addView(handwritingText,new LinearLayout.LayoutParams(0,-2,1));
             handwritingOnCanvas=new Studio.Toggle(a,a.prefs.getBoolean("chatgpt_personal_handwriting",false),on->{a.prefs.edit().putBoolean("chatgpt_personal_handwriting",on).apply();if(on)ensureHandwritingModel();else handwritingStatus.setText("Будет использован обычный текстовый инструмент");});
             handwritingOnCanvas.setEnabled(writeOnCanvas.checked&&a.canvas!=null&&a.canvas.page!=null);handwriting.addView(handwritingOnCanvas,new LinearLayout.LayoutParams(a.dp(50),a.dp(44)));LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);hp.topMargin=a.dp(7);root.addView(handwriting,hp);
 
@@ -109,12 +113,12 @@ final class ChatGPTStudio {
             sheet=new Studio.Builder(a).setTitle("ChatGPT в Folio").setView(root).width(Math.min(510,a.getResources().getConfiguration().screenWidthDp-28)).contentHeight(chatHeight).setPositiveButton("Готово",null).create();
         }
 
-        void show(){sheet.show();loadConnection();if(handwritingOnCanvas.checked)ensureHandwritingModel();}
+        void show(){sheet.show();loadConnection();if(handwritingOnCanvas.checked){if(handwritingLoading)handwritingRefreshAfterLoad=true;else {handwritingModel=null;ensureHandwritingModel();}}}
 
         void ensureHandwritingModel(){
             if(handwritingModel!=null){if(handwritingStatus!=null)handwritingStatus.setText(handwritingModel.summary());return;}
             if(handwritingLoading)return;handwritingLoading=true;if(handwritingStatus!=null)handwritingStatus.setText("Собираем личный профиль из ваших образцов…");
-            new Thread(()->{PersonalHandwriting.Model loaded=PersonalHandwriting.load(a);a.ui.post(()->{handwritingLoading=false;handwritingModel=loaded;if(sheet.isShowing()&&handwritingStatus!=null)handwritingStatus.setText(loaded.empty()?"Пока нет образцов отдельных букв. Пройдите калибровку почерка.":loaded.summary());});},"folio-personal-handwriting").start();
+            new Thread(()->{PersonalHandwriting.Model loaded=PersonalHandwriting.load(a);a.ui.post(()->{handwritingLoading=false;if(handwritingRefreshAfterLoad){handwritingRefreshAfterLoad=false;handwritingModel=null;ensureHandwritingModel();return;}handwritingModel=loaded;if(sheet.isShowing()&&handwritingStatus!=null)handwritingStatus.setText(loaded.empty()?"Пока нет образцов отдельных букв. Пройдите калибровку почерка.":loaded.summary());});},"folio-personal-handwriting").start();
         }
 
         void loadConnection(){
@@ -169,17 +173,20 @@ final class ChatGPTStudio {
                 if(canvasCommand.text.trim().isEmpty()){input.setError("Напишите текст для холста или сначала получите ответ ChatGPT");input.requestFocus();return;}
                 if(a.canvas==null||a.canvas.page==null){connectionHint.setText("Откройте тетрадь Folio, чтобы записать текст на холст.");return;}
                 if(!a.canvas.page.writable()){connectionHint.setText("Выберите незаблокированный слой, чтобы записать текст.");return;}
-                boolean personal=a.prefs.getBoolean("chatgpt_personal_handwriting",false);
+                boolean personal=a.prefs.getBoolean("chatgpt_canvas_output",false)&&a.prefs.getBoolean("chatgpt_personal_handwriting",false);
                 if(personal&&(handwritingLoading||handwritingModel==null)){if(!handwritingLoading)ensureHandwritingModel();connectionHint.setText("Загружаем профиль почерка. Повторите команду через секунду.");return;}
                 executeCanvasCommand(question,canvasCommand,personal);return;
             }
-            if(a.prefs.getBoolean("chatgpt_canvas_output",false)&&handwritingOnCanvas.checked){if(handwritingLoading){connectionHint.setText("Профиль почерка ещё загружается. Подождите немного и отправьте запрос ещё раз.");return;}if(handwritingModel==null){ensureHandwritingModel();connectionHint.setText("Загружаем профиль почерка. Отправьте запрос ещё раз через секунду.");return;}}
+            boolean canvasOutput=a.prefs.getBoolean("chatgpt_canvas_output",false);
+            boolean personalOutput=canvasOutput&&a.prefs.getBoolean("chatgpt_personal_handwriting",false);
+            if(personalOutput){if(handwritingLoading){connectionHint.setText("Профиль почерка ещё загружается. Подождите немного и отправьте запрос ещё раз.");return;}if(handwritingModel==null){ensureHandwritingModel();connectionHint.setText("Загружаем профиль почерка. Отправьте запрос ещё раз через секунду.");return;}}
             ChatGPTAuth.Account account=ChatGPTAuth.account(a);if(account==null||!account.canUsePlan()){connectionHint.setText("Сначала подключите ChatGPT и подтвердите доступ к плану.");return;}
             if(selectedModel.isEmpty()){connectionHint.setText("Подождите, пока загрузится список моделей.");loadConnection();return;}
             String image=null;if(attachCanvas.isChecked()){try{image=captureCanvas();}catch(Exception error){connectionHint.setText("Не удалось подготовить снимок: "+error.getMessage());return;}}
             final String attached=image;
             input.setText("");input.clearFocus();try{((InputMethodManager)a.getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);}catch(Exception ignored){}
             pendingDocument=a.current==null?"":a.current.id;pendingPage=a.canvas==null||a.canvas.page==null?"":a.canvas.page.id;
+            pendingCanvasOutput=canvasOutput;pendingPersonalOutput=personalOutput;
             HISTORY.add(new Message("user",question,attached));addBubble("user",question,attached);
             activeReply=addBubble("assistant","",null);sending=true;connectionHint.setText("Ответ формируется через Responses API…");
             ArrayList<Message> requestHistory=new ArrayList<>();int start=Math.max(0,HISTORY.size()-24);requestHistory.addAll(HISTORY.subList(start,HISTORY.size()));String model=selectedModel;
@@ -192,7 +199,7 @@ final class ChatGPTStudio {
             input.setText("");input.clearFocus();try{((InputMethodManager)a.getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);}catch(Exception ignored){}
             HISTORY.add(new Message("user",question,null));addBubble("user",question,null);
             String response;
-            if(writeToCanvas(command.text,personal)){response=command.reusedPrevious?"Перенёс предыдущий ответ на холст.":"Записал текст на холст.";connectionHint.setText("Команда выполнена непосредственно в Folio.");}
+            if(writeToCanvas(command.text,personal)){response=(command.reusedPrevious?"Перенёс предыдущий ответ на холст.":"Записал текст на холст.")+(canvasWriteNotice.isEmpty()?"":"\n"+canvasWriteNotice);connectionHint.setText(canvasWriteNotice.isEmpty()?"Команда выполнена непосредственно в Folio.":canvasWriteNotice);}
             else {response=canvasWriteFailure.isEmpty()?"Не удалось записать текст на холст.":canvasWriteFailure;connectionHint.setText(response);}
             addBubble("assistant",response,null);HISTORY.add(new Message("assistant",response,null,true));
         }
@@ -208,7 +215,7 @@ final class ChatGPTStudio {
         void request(String model,List<Message> history){
             StringBuilder answer=new StringBuilder();boolean completed=false;HttpURLConnection con=null;
             try{
-                JSONObject body=new JSONObject();body.put("model",model);body.put("instructions",a.prefs.getBoolean("chatgpt_canvas_output",false)?"You are ChatGPT inside Folio. The app can place your final answer on the currently open Folio canvas when canvas output is enabled. Never claim you cannot control Folio or write on the canvas. When the user asks for exact text to be written, respond with only that text unless they ask for an explanation; the app will perform the insertion after the answer. Do not claim the text was inserted before the app confirms it.":"You are ChatGPT inside Folio. Canvas output is currently off, but the app can write on the open Folio page when the user explicitly asks. Never claim you cannot control Folio or write on its canvas. Answer normally unless the user asks for a direct canvas action; in that case, provide only the requested text and do not claim it was inserted." );body.put("store",false);body.put("stream",true);JSONArray input=new JSONArray();
+                JSONObject body=new JSONObject();body.put("model",model);body.put("instructions",pendingCanvasOutput?"You are ChatGPT inside Folio. After a successful response, Folio will insert the final answer on the page that was open when the request was sent. Do not claim insertion before the app confirms it. If the user asks for exact text to be written, return only that text unless they ask for an explanation. Do not add a preface or Markdown formatting that would make the page harder to read.":"You are ChatGPT inside Folio. Canvas output is off for this request. Answer normally. If the user explicitly asks you to write exact text on the canvas, return only the requested text; the Folio app handles the writing and will confirm it.");body.put("store",false);body.put("stream",true);JSONArray input=new JSONArray();
                 for(Message message:history){JSONObject item=new JSONObject().put("role",message.role);if(message.image!=null&&!message.image.isEmpty()){JSONArray content=new JSONArray();content.put(new JSONObject().put("type","input_text").put("text",message.text));content.put(new JSONObject().put("type","input_image").put("image_url",message.image));item.put("content",content);}else item.put("content",message.text);input.put(item);}body.put("input",input);
                 con=(HttpURLConnection)new URL(RESPONSES).openConnection();con.setRequestMethod("POST");con.setConnectTimeout(25000);con.setReadTimeout(120000);con.setDoOutput(true);con.setUseCaches(false);con.setRequestProperty("Authorization","Bearer "+ChatGPTAuth.accessToken(a));con.setRequestProperty("Content-Type","application/json; charset=utf-8");con.setRequestProperty("Accept","text/event-stream");con.setRequestProperty("Cache-Control","no-store");byte[] bytes=body.toString().getBytes(StandardCharsets.UTF_8);con.setFixedLengthStreamingMode(bytes.length);try(java.io.OutputStream out=con.getOutputStream()){out.write(bytes);}
                 int status=con.getResponseCode();if(status<200||status>=300){String error=ChatGPTAuth.readUtf8(con.getErrorStream(),1024*1024);throw ChatGPTAuth.httpError(status,error);}
@@ -226,9 +233,9 @@ final class ChatGPTStudio {
 
         void publishDelta(String text){a.ui.post(()->{if(activeReply!=null&&sheet.isShowing()){activeReply.setText(text);transcriptScroll.post(()->transcriptScroll.fullScroll(View.FOCUS_DOWN));}});}
         void finishReply(String result,Exception error){a.ui.post(()->{
-            if(error==null){connectionHint.setText("Ответ завершён.");boolean canvasMode=a.prefs.getBoolean("chatgpt_canvas_output",false);if(canvasMode){boolean samePage=a.current!=null&&a.canvas!=null&&a.canvas.page!=null&&pendingDocument.equals(a.current.id)&&pendingPage.equals(a.canvas.page.id);boolean personal=a.prefs.getBoolean("chatgpt_personal_handwriting",false);if(samePage&&writeToCanvas(result,personal)){if(activeReply!=null)activeReply.setText("Ответ записан на холст.");}else {if(activeReply!=null)activeReply.setText(result);if(samePage&&!canvasWriteFailure.isEmpty())connectionHint.setText(canvasWriteFailure);if(!samePage)a.toast("Открытая страница изменилась. Ответ оставлен в окне ChatGPT.");}}else if(activeReply!=null)activeReply.setText(result);}
+            if(error==null){connectionHint.setText("Ответ завершён.");if(pendingCanvasOutput){boolean samePage=a.current!=null&&a.canvas!=null&&a.canvas.page!=null&&pendingDocument.equals(a.current.id)&&pendingPage.equals(a.canvas.page.id);if(samePage&&writeToCanvas(result,pendingPersonalOutput)){if(activeReply!=null)activeReply.setText(canvasWriteNotice.isEmpty()?"Ответ записан на холст.":canvasWriteNotice);connectionHint.setText(canvasWriteNotice.isEmpty()?"Ответ записан на холст.":canvasWriteNotice);}else {if(activeReply!=null)activeReply.setText(result);if(samePage&&!canvasWriteFailure.isEmpty())connectionHint.setText(canvasWriteFailure);if(!samePage)a.toast("Открытая страница изменилась. Ответ оставлен в окне ChatGPT.");}}else if(activeReply!=null)activeReply.setText(result);}
             else {String partial=result==null?"":result.trim();if(activeReply!=null)activeReply.setText((partial.isEmpty()?"":partial+"\n\n")+"Не завершено: "+(error.getMessage()==null?"ошибка запроса":error.getMessage()));connectionHint.setText("Запрос не завершён. Проверьте соединение или повторите позже.");}
-            sending=false;activeReply=null;
+            sending=false;activeReply=null;pendingCanvasOutput=false;pendingPersonalOutput=false;
         });}
 
         String captureCanvas()throws Exception{
@@ -238,7 +245,7 @@ final class ChatGPTStudio {
         }
 
         boolean writeToCanvas(String text,boolean personal){
-            NotesView view=a.canvas;if(view==null||view.page==null||!view.page.writable()){a.toast("Ответ готов, но для записи откройте незаблокированный слой тетради");return false;}
+            NotesView view=a.canvas;canvasWriteNotice="";if(view==null||view.page==null||!view.page.writable()){canvasWriteFailure="Ответ готов, но для записи откройте незаблокированный слой тетради.";a.toast("Ответ готов, но для записи откройте незаблокированный слой тетради");return false;}
             Ink.Page page=view.page;canvasWriteFailure="";float font=26,available=page.infinite?Math.max(320,view.getWidth()/Math.max(.02f,view.scale())-64):Math.max(160,page.width-48);
             float x,y;if(page.infinite){x=view.px(a.dp(28));float bottom=Float.NEGATIVE_INFINITY;for(Ink.Stroke stroke:page.strokes)if(page.visible(stroke)&&!stroke.points.isEmpty())bottom=Math.max(bottom,stroke.bounds()[3]);if(!Float.isFinite(bottom))bottom=view.py(Math.max(a.dp(170),view.getHeight()-a.dp(170)));y=bottom+font*1.5f;}
             else{x=24;float bottom=24;for(Ink.Stroke stroke:page.strokes)if(page.visible(stroke)&&!stroke.points.isEmpty())bottom=Math.max(bottom,stroke.bounds()[3]);y=bottom+font*1.2f;}
@@ -249,11 +256,17 @@ final class ChatGPTStudio {
                 if(!generated.complete()){String missing=handwritingModel.missingFor(text);canvasWriteFailure=generated.missing.contains("слишком длинный текст")?"Ответ слишком длинный для записи личным почерком.":"Не хватает образцов символов"+(missing.isEmpty()?".":": "+missing+".");handwritingStatus.setText(canvasWriteFailure);return false;}
                 if(!page.infinite&&(generated.top<8||generated.bottom>page.height-8)){canvasWriteFailure="На странице не хватило места для ответа личным почерком.";return false;}
                 if(!view.addInkStrokes(generated.strokes)){canvasWriteFailure="Не удалось добавить штрихи на текущий слой.";return false;}
+                if(!generated.generatedGlyphs.isEmpty()){
+                    LinkedHashMap<Integer,Integer> used=new LinkedHashMap<>(generated.generatedGlyphs);PersonalHandwriting.Model model=handwritingModel;
+                    a.store.io.submit(()->PersonalHandwriting.persistGenerated(a,model,used));
+                    canvasWriteNotice="Ответ записан моим почерком. Временно сгенерировано знаков: "+used.size()+"; они отмечены в профиле и будут заменяться настоящими образцами после обновления.";
+                    if(handwritingStatus!=null)handwritingStatus.setText(canvasWriteNotice);
+                }else canvasWriteNotice="Ответ записан моим почерком по сохранённым образцам.";
                 if(page.infinite){float centerX=(generated.left+generated.right)/2,centerY=(generated.top+generated.bottom)/2;view.tx=view.getWidth()/2f-centerX*view.scale();view.ty=view.getHeight()/2f-centerY*view.scale();view.invalidate();}
             }else{
                 if(text.length()>18000)text=text.substring(0,18000)+"…";int columns=Math.max(18,Math.min(110,(int)(available/(font*.65f))));String wrapped=wrap(text,columns);String[] lines=wrapped.split("\n",-1);if(lines.length>200){wrapped=String.join("\n",Arrays.copyOf(lines,200))+"\n…";lines=wrapped.split("\n",-1);}
                 if(!page.infinite){float needed=lines.length*font*1.25f;if(y+needed>page.height-12)y=Math.max(12,page.height-needed-12);if(y+needed>page.height){a.toast("На странице не хватило места для всего ответа");return false;}}
-                view.addText(wrapped,x,y,font);if(page.infinite){float centerY=y+lines.length*font*.62f;view.tx=view.getWidth()/2f-(x+Math.min(available*.45f,180))*view.scale();view.ty=view.getHeight()/2f-centerY*view.scale();view.invalidate();}
+                view.addText(wrapped,x,y,font);canvasWriteNotice="Ответ записан стандартным текстовым инструментом Folio.";if(page.infinite){float centerY=y+lines.length*font*.62f;view.tx=view.getWidth()/2f-(x+Math.min(available*.45f,180))*view.scale();view.ty=view.getHeight()/2f-centerY*view.scale();view.invalidate();}
             }
             a.toast("Ответ добавлен на холст");return true;
         }

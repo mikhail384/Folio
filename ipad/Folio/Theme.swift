@@ -31,7 +31,7 @@ enum FolioTheme {
 /// Original vector miniatures, drawn at display scale and tinted per tool.
 final class ToolGlyph: UIView {
     let tool: FolioTool
-    var color: UIColor { didSet { setNeedsDisplay() } }
+    var color: UIColor { didSet { if color != oldValue { setNeedsDisplay() } } }
     init(tool: FolioTool, color: UIColor) { self.tool = tool; self.color = color; super.init(frame: .zero); isOpaque = false; isUserInteractionEnabled = false }
     required init?(coder: NSCoder) { fatalError() }
     override func draw(_ rect: CGRect) {

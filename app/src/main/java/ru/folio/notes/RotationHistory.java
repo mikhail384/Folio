@@ -19,7 +19,16 @@ final class RotationHistory {
         int latest=(start+count-1)%CAPACITY;
         if(time>=times[latest])return angles[latest];
         if(time<=times[start])return angles[start];
-        for(int n=count-2;n>=0;n--){int left=(start+n)%CAPACITY,right=(left+1)%CAPACITY;if(times[left]<=time){float t=(time-times[left])/(float)(times[right]-times[left]);return angles[left]+InkGeometry.delta(angles[left],angles[right])*t;}}
-        return fallback;
+        // Typical input uses the latest pair; delayed batches may address any
+        // historical sample. Search logical ring indices without scanning 64 entries.
+        int lastLeft=(start+count-2)%CAPACITY;
+        if(time>=times[lastLeft])return interpolate(lastLeft,latest,time);
+        int low=0,high=count-2;
+        while(high-low>1){int mid=(low+high)>>>1;if(times[(start+mid)%CAPACITY]<=time)low=mid;else high=mid;}
+        return interpolate((start+low)%CAPACITY,(start+high)%CAPACITY,time);
+    }
+    private float interpolate(int left,int right,long time){
+        float t=(time-times[left])/(float)(times[right]-times[left]);
+        return angles[left]+InkGeometry.delta(angles[left],angles[right])*t;
     }
 }

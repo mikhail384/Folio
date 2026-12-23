@@ -33,17 +33,16 @@ def inferred_paths(values, times):
     distances = np.linalg.norm(np.diff(points, axis=0), axis=1)
     nonzero = distances[distances > .01]
     typical = float(np.median(nonzero)) if len(nonzero) else 1
-    paths, current = [], [points[0].tolist()]
+    paths = []
+    start = 0
+    threshold = max(3.0, typical * 1.8)
     for i in range(1, len(points)):
         # The source does not record pen-up: infer a lift only on both a pause
         # and a displacement. This must not be advertised as ground truth.
-        if times[i] >= 110 and distances[i-1] > max(3.0, typical * 1.8):
-            if current:
-                paths.append(current)
-            current = []
-        current.append(points[i].tolist())
-    if current:
-        paths.append(current)
+        if times[i] >= 110 and distances[i-1] > threshold:
+            paths.append(points[start:i].tolist())
+            start = i
+    paths.append(points[start:].tolist())
     return paths
 
 
@@ -68,8 +67,11 @@ def resample(paths, count=POINTS):
     if not paths or len(paths) > count // 2:
         raise ValueError('too many pen lifts')
     lengths = []
+    # Reuse the identical segment lengths for the interpolation pass.
+    deltas = []
     for path in paths:
         delta = np.linalg.norm(np.diff(path, axis=0), axis=1)
+        deltas.append(delta)
         lengths.append(max(float(delta.sum()), .025))
     lengths = np.asarray(lengths)
     remaining = count - len(paths) * 2
@@ -77,22 +79,25 @@ def resample(paths, count=POINTS):
     extra = np.floor(raw).astype(int)
     for index in np.argsort(-(raw - extra))[:remaining - int(extra.sum())]:
         extra[index] += 1
-    out = []
-    for path, extra_points in zip(paths, extra):
+    result = np.empty((count, 3), dtype=np.float32)
+    result[:, 2] = 0
+    start = 0
+    for path, delta, extra_points in zip(paths, deltas, extra):
         n = int(extra_points) + 2
         if len(path) == 1:
             sampled = np.repeat(path, n, axis=0)
         else:
-            distance = np.concatenate([[0.], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
+            distance = np.concatenate([[0.], np.cumsum(delta)])
             if distance[-1] < 1e-8:
                 sampled = np.repeat(path[:1], n, axis=0)
             else:
                 grid = np.linspace(0, distance[-1], n)
                 sampled = np.column_stack([np.interp(grid, distance, path[:, axis]) for axis in range(2)])
-        for i, (x, y) in enumerate(sampled):
-            out.append([float(x), float(y), 1. if i == n-1 else 0.])
-    result = np.asarray(out, dtype=np.float32)
-    if result.shape != (count, 3) or not np.isfinite(result).all():
+        end = start + n
+        result[start:end, :2] = sampled
+        result[end-1, 2] = 1
+        start = end
+    if start != count or not np.isfinite(result).all():
         raise ValueError('invalid resampled ink')
     return result
 

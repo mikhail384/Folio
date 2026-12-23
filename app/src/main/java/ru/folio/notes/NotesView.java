@@ -39,8 +39,9 @@ public final class NotesView extends View {
     ShapeRecognizer.Result snappedShape;Ink.Stroke shapeSource;float shapeHoldX,shapeHoldY;boolean shapeAnchorSet,shapeAttempted;
     final FrameClock shapeClock=new FrameClock();
     final Runnable shapeHold=()->recognizeHeldShape();
-    Bitmap cache,background,preview;
+    Bitmap cache,background,preview;boolean previewUnavailable;
     final ArrayList<Bitmap> moveBands=new ArrayList<>();final ArrayList<Integer> moveSelectionRanks=new ArrayList<>();
+    boolean movePreviewFallback;int movePreviewWidth,movePreviewHeight;
     final HashSet<Ink.Stroke> previewHidden=new HashSet<>();
     final SpatialIndex spatial=new SpatialIndex();
     final CanvasTiles tiles=new CanvasTiles();
@@ -53,6 +54,7 @@ public final class NotesView extends View {
     float cacheScale=1,fit=1,zoom=1,tx,ty,hoverX=-1,hoverY=-1,hoverTilt,hoverAngle,hoverAzimuth;
     long lastPen=-10000,downTime;
     Ink.Stroke draft;final ArrayList<Ink.Stroke> draftUpper=new ArrayList<>(),moveStack=new ArrayList<>();
+    final HashSet<Ink.Stroke> draftUpperSet=new HashSet<>();
     final Ink.Stroke hoverNib=new Ink.Stroke();
     final HashSet<Ink.Stroke> hoverHidden=new HashSet<>(),selection=new HashSet<>();
     final ArrayList<Ink.Pt> polygon=new ArrayList<>();
@@ -83,7 +85,7 @@ public final class NotesView extends View {
     float dp(float n){return n*getResources().getDisplayMetrics().density;}
     public void open(Ink.Doc d){finishGesture(true);stashViewport();ui.removeCallbacks(saveViewport);doc=d;page=d.page();compassPinned=false;compassCenterNext=false;clearLaser();selection.clear();selectionBoundsDirty=true;polygon.clear();hoverHidden.clear();hoverX=-1;invertedHover=false;closePalette();zoom=1;loadBackground();indexAll();fitPage();rebuild();}
     long cell(int x,int y){return ((long)x<<32)^(y&0xffffffffL);}
-    void commitStroke(Ink.Stroke s){page.strokes.add(s);int rank=page.rank(s.layer);if(rank==page.layers.size()-1){indexStroke(s);append(s);}else {page.order();indexAll();rebuild();}}
+    void commitStroke(Ink.Stroke s){page.strokes.add(s);int rank=page.rank(s.layer);if(rank==page.layers.size()-1){indexStroke(s);append(s);}else {page.order();spatial.reorderAndAddNew(page.strokes);rebuild();}}
     void layersChanged(){selection.clear();selectionBoundsDirty=true;hoverHidden.clear();page.order();indexAll();rebuild();changed();}
     void indexStroke(Ink.Stroke s){indexStroke(s,page.strokes.size()-1);}
     void indexStroke(Ink.Stroke s,int order){spatial.add(s,order);}
@@ -129,17 +131,39 @@ public final class NotesView extends View {
     float px(float x){return (x-tx)/scale();}
     float py(float y){return (y-ty)/scale();}
     boolean onPaper(float x,float y){return page.infinite?Float.isFinite(px(x))&&Float.isFinite(py(y))&&Math.abs(px(x))<CanvasViewport.LIMIT&&Math.abs(py(y))<CanvasViewport.LIMIT:px(x)>=0&&py(y)>=0&&px(x)<=page.width&&py(y)<=page.height;}
-    void rebuild(){tiles.clear();previewHidden.clear();if(page==null||getWidth()==0||getHeight()==0)return;if(page.infinite){if(cache!=null){cache.recycle();cache=null;}if(preview!=null){preview.recycle();preview=null;}invalidate();return;}float desired=Math.min(1.7f,Math.min(2200f/page.width,2500f/page.height));int w=Math.max(1,(int)(page.width*desired)),h=Math.max(1,(int)(page.height*desired));try{if(cache==null||cache.getWidth()!=w||cache.getHeight()!=h){if(cache!=null)cache.recycle();cache=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);}cacheScale=desired;Canvas c=new Canvas(cache);c.scale(desired,desired);InkRenderer.page(c,page,background,Collections.emptySet());}catch(OutOfMemoryError e){if(cache!=null){cache.recycle();cache=null;}if(listener!=null)listener.telemetry("Прямая отрисовка холста");}invalidate();}
+    void rebuild(){tiles.clear();previewHidden.clear();previewUnavailable=false;if(page==null||getWidth()==0||getHeight()==0)return;if(page.infinite){if(cache!=null){cache.recycle();cache=null;}if(preview!=null){preview.recycle();preview=null;}invalidate();return;}float desired=Math.min(1.7f,Math.min(2200f/page.width,2500f/page.height));int w=Math.max(1,(int)(page.width*desired)),h=Math.max(1,(int)(page.height*desired));try{if(cache==null||cache.getWidth()!=w||cache.getHeight()!=h){if(cache!=null)cache.recycle();cache=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);}cacheScale=desired;Canvas c=new Canvas(cache);c.scale(desired,desired);InkRenderer.page(c,page,background,Collections.emptySet());}catch(OutOfMemoryError e){if(cache!=null){cache.recycle();cache=null;}if(listener!=null)listener.telemetry("Прямая отрисовка холста");}invalidate();}
     void append(Ink.Stroke stroke){if(page.infinite){tiles.append(stroke);invalidate();return;}if(cache==null){rebuild();return;}Canvas c=new Canvas(cache);c.scale(cacheScale,cacheScale);c.clipRect(0,0,page.width,page.height);InkRenderer.stroke(c,stroke);}
+    Set<Ink.Stroke> frameHiddenStrokes(){
+        if(!moving&&hoverHidden.isEmpty())return draftUpperSet;
+        if(!moving&&draftUpperSet.isEmpty())return hoverHidden;
+        HashSet<Ink.Stroke> hidden=new HashSet<>(hoverHidden);hidden.addAll(draftUpperSet);if(moving)hidden.addAll(moveStack);return hidden;
+    }
     @Override protected void onDraw(Canvas canvas){super.onDraw(canvas);if(page==null)return;flushErasure();Paint p=framePaint;p.reset();p.setAntiAlias(true);p.setFilterBitmap(true);float s=scale();
         canvas.save();canvas.translate(tx,ty);canvas.scale(s,s);if(!page.infinite){p.setColor(0x12000000);canvas.drawRoundRect(new RectF(-3,4,page.width+3,page.height+8),5,5,p);p.setAlpha(255);}canvas.save();
-        if(page.infinite){float l=px(0),t=py(0),r=px(getWidth()),bottom=py(getHeight());canvas.clipRect(l,t,r,bottom);if(moving)ensureMovePreview();if(moving&&movePreviewReady())canvas.drawBitmap(moveBands.get(0),null,new RectF(l,t,r,bottom),p);else if(moving&&movePreviewPending)tiles.draw(this,canvas,page,background,spatial,Collections.emptySet(),eraserWorking,l,t,r,bottom,s);else{HashSet<Ink.Stroke> hidden=new HashSet<>(hoverHidden);hidden.addAll(draftUpper);if(moving)hidden.addAll(moveStack);tiles.draw(this,canvas,page,background,spatial,hidden,eraserWorking,l,t,r,bottom,s);}}
+        if(page.infinite){float l=px(0),t=py(0),r=px(getWidth()),bottom=py(getHeight());canvas.clipRect(l,t,r,bottom);if(moving)ensureMovePreview();if(moving&&movePreviewReady())canvas.drawBitmap(moveBands.get(0),null,new RectF(l,t,r,bottom),p);else if(moving&&movePreviewPending)tiles.draw(this,canvas,page,background,spatial,Collections.emptySet(),eraserWorking,l,t,r,bottom,s);else{Set<Ink.Stroke> hidden=frameHiddenStrokes();tiles.draw(this,canvas,page,background,spatial,hidden,eraserWorking,l,t,r,bottom,s);}}
         else {canvas.clipRect(0,0,page.width,page.height);
-        if(hoverHidden.isEmpty()&&!moving&&draftUpper.isEmpty()){if(cache!=null)canvas.drawBitmap(cache,null,new RectF(0,0,page.width,page.height),p);else InkRenderer.page(canvas,page,background,Collections.emptySet());}
-        else {HashSet<Ink.Stroke> hidden=new HashSet<>(hoverHidden);hidden.addAll(draftUpper);if(moving)hidden.addAll(moveStack);if(cache!=null){if(preview==null||preview.getWidth()!=cache.getWidth()||preview.getHeight()!=cache.getHeight()){if(preview!=null)preview.recycle();preview=Bitmap.createBitmap(cache.getWidth(),cache.getHeight(),Bitmap.Config.ARGB_8888);previewHidden.clear();}if(!hidden.equals(previewHidden)){Canvas pc=new Canvas(preview);pc.scale(cacheScale,cacheScale);InkRenderer.page(pc,page,background,hidden);previewHidden.clear();previewHidden.addAll(hidden);}canvas.drawBitmap(preview,null,new RectF(0,0,page.width,page.height),p);}else InkRenderer.page(canvas,page,background,hidden);}
+        if(hoverHidden.isEmpty()&&!moving&&draftUpper.isEmpty()){previewUnavailable=false;if(cache!=null)canvas.drawBitmap(cache,null,new RectF(0,0,page.width,page.height),p);else InkRenderer.page(canvas,page,background,Collections.emptySet());}
+        else {
+            Set<Ink.Stroke> hidden=frameHiddenStrokes();boolean painted=false;
+            if(cache!=null&&!previewUnavailable)try{
+                if(preview==null||preview.getWidth()!=cache.getWidth()||preview.getHeight()!=cache.getHeight()){
+                    // The preceding hardware frame may still own the old preview.
+                    // Drop the Java reference, and avoid repeated failed allocations
+                    // until this hidden-layer gesture has finished.
+                    preview=null;preview=Bitmap.createBitmap(cache.getWidth(),cache.getHeight(),Bitmap.Config.ARGB_8888);previewHidden.clear();
+                }
+                if(!hidden.equals(previewHidden)){Canvas pc=new Canvas(preview);pc.scale(cacheScale,cacheScale);InkRenderer.page(pc,page,background,hidden);previewHidden.clear();previewHidden.addAll(hidden);}
+                canvas.drawBitmap(preview,null,new RectF(0,0,page.width,page.height),p);painted=true;
+            }catch(OutOfMemoryError unavailable){preview=null;previewUnavailable=true;previewHidden.clear();InkRenderer.COMMITTED.get().clear();}
+            if(!painted)InkRenderer.page(canvas,page,background,hidden);
         }
-        if(moving&&!movePreviewPending){if(page.infinite&&movePreviewReady())drawMoveComposition(canvas,lForView(),tForView(),rForView(),bForView(),p);else for(Ink.Stroke stroke:moveStack){canvas.save();if(selection.contains(stroke)){if(selectionTransform==0)canvas.translate(moveDx,moveDy);else {canvas.translate(transformCx,transformCy);canvas.rotate(selectionDegrees);canvas.scale(selectionScale,selectionScale);canvas.translate(-transformCx,-transformCy);}}InkRenderer.stroke(canvas,stroke);canvas.restore();}}
-        if(draft!=null&&!longInk.draw(canvas,this,draft))InkRenderer.stroke(canvas,draft,liveInk);for(Ink.Stroke upper:draftUpper)InkRenderer.stroke(canvas,upper);
+        }
+        if(moving&&!movePreviewPending){if(page.infinite&&movePreviewReady())drawMoveComposition(canvas,lForView(),tForView(),rForView(),bForView(),p);else for(Ink.Stroke stroke:directMovingStack()){canvas.save();if(selection.contains(stroke)){if(selectionTransform==0)canvas.translate(moveDx,moveDy);else {canvas.translate(transformCx,transformCy);canvas.rotate(selectionDegrees);canvas.scale(selectionScale,selectionScale);canvas.translate(-transformCx,-transformCy);}}InkRenderer.stroke(canvas,stroke);canvas.restore();}}
+        if(draft!=null&&!longInk.draw(canvas,this,draft))InkRenderer.stroke(canvas,draft,liveInk);
+        // Upper layers keep their global order, but geometry wholly outside the
+        // current view cannot contribute to this frame. Text bounds are approximate
+        // so leave text to Canvas clipping rather than risk clipping wide glyphs.
+        if(!draftUpper.isEmpty()){float pad=2/Math.max(1e-12f,s),l=lForView()-pad,t=tForView()-pad,r=rForView()+pad,b=bForView()+pad;for(Ink.Stroke upper:draftUpper){SpatialIndex.Entry entry=spatial.entries.get(upper);if(upper.tool.equals("text")||entry==null||CanvasViewport.overlaps(entry.bounds,l,t,r,b))InkRenderer.stroke(canvas,upper);}}
         long laserNow=SystemClock.uptimeMillis();if(tool.equals("laser"))laser.diameter=width;if(laser.hovering&&hoverX>=0){laser.x=px(hoverX);laser.y=py(hoverY);}laserPainter.draw(canvas,laser,laserNow,getResources().getDisplayMetrics().density/s);if(laser.needsFrame(laserNow)&&hasWindowFocus()&&isShown())postInvalidateOnAnimation();
         if(!polygon.isEmpty()){Path path=new Path();path.moveTo(polygon.get(0).x,polygon.get(0).y);for(Ink.Pt v:polygon)path.lineTo(v.x,v.y);p.setColor(0xff6979de);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.5f/s);p.setPathEffect(new DashPathEffect(new float[]{7/s,5/s},0));canvas.drawPath(path,p);p.setPathEffect(null);p.setStyle(Paint.Style.FILL);}
         if(!selection.isEmpty())drawSelectionControls(canvas,p,s);
@@ -168,7 +192,7 @@ public final class NotesView extends View {
     void revealTape(float x,float y){for(int i=page.strokes.size()-1;i>=0;i--){Ink.Stroke stroke=page.strokes.get(i);if(page.editable(stroke)&&stroke.tool.equals("tape")&&stroke.hit(x,y,2)){history().before(page);Ink.Stroke next=stroke.copy();next.revealed=!next.revealed;page.strokes.set(i,next);indexAll();rebuild();changed();return;}}}
     public void addText(String text,float x,float y){addText(text,x,y,Math.max(22,width*5));}
     public void addText(String text,float x,float y,float textSize){if(text.trim().isEmpty()||!page.writable())return;history().before(page);Ink.Stroke st=new Ink.Stroke();st.tool="text";st.layer=page.activeLayer;st.color=color;st.width=Ink.clamp(textSize,12,200);st.text=text;st.points.add(new Ink.Pt(x,y,1,0,0));commitStroke(st);changed();}
-    public boolean addInkStrokes(List<Ink.Stroke> strokes){if(strokes==null||strokes.isEmpty()||page==null||!page.writable())return false;ArrayList<Ink.Stroke> valid=new ArrayList<>();for(Ink.Stroke stroke:strokes)if(stroke!=null&&!stroke.points.isEmpty())valid.add(stroke);if(valid.isEmpty())return false;finishGesture(false);history().before(page);String layer=page.activeLayer;int start=page.strokes.size();for(Ink.Stroke stroke:valid){stroke.layer=layer;page.strokes.add(stroke);}if(page.rank(layer)==page.layers.size()-1){for(int i=start;i<page.strokes.size();i++){Ink.Stroke stroke=page.strokes.get(i);indexStroke(stroke);append(stroke);}}else{page.order();indexAll();rebuild();}changed();return true;}
+    public boolean addInkStrokes(List<Ink.Stroke> strokes){if(strokes==null||strokes.isEmpty()||page==null||!page.writable())return false;ArrayList<Ink.Stroke> valid=new ArrayList<>();for(Ink.Stroke stroke:strokes)if(stroke!=null&&!stroke.points.isEmpty())valid.add(stroke);if(valid.isEmpty())return false;finishGesture(false);history().before(page);String layer=page.activeLayer;int start=page.strokes.size();for(Ink.Stroke stroke:valid){stroke.layer=layer;page.strokes.add(stroke);}if(page.rank(layer)==page.layers.size()-1){for(int i=start;i<page.strokes.size();i++){Ink.Stroke stroke=page.strokes.get(i);indexStroke(stroke);append(stroke);}}else{page.order();spatial.reorderAndAddNew(page.strokes);rebuild();}changed();return true;}
     boolean toolbarMotion(){return !(getContext() instanceof MainActivity)||((MainActivity)getContext()).prefs.getBoolean("toolbar_motion",true);}
     void paletteTools(List<String> tools){if(!radialOrder.set(tools))return;closePalette();radialOrder.copyTo(radialTools);}
     void nextPalettePage(){radialOrder.next();radialOrder.copyTo(radialTools);resetPaletteFeedback();invalidate();}
@@ -195,7 +219,7 @@ public final class NotesView extends View {
             if(onPaper(downX,downY)&&!gestureNav)startPen(e,ai);else if(!gestureNav)ignoreTouch=true;return true;
         }
         if(RulerOverlay.touch(this,e))return true;
-        if(action==MotionEvent.ACTION_DOWN){finishShapeAssist(true);ignoreTouch=false;gestureBefore=null;erased=false;moving=false;draft=null;guideStroke=0;polygon.clear();maxTravel=0;downTime=e.getEventTime();downX=lastX=e.getX();downY=lastY=e.getY();maxFingers=1;twoTap=false;edge=false;gestureNav=false;pinchDistance=0;
+        if(action==MotionEvent.ACTION_DOWN){finishShapeAssist(true);ignoreTouch=false;gestureBefore=null;erased=false;moving=false;draft=null;draftUpper.clear();draftUpperSet.clear();guideStroke=0;polygon.clear();maxTravel=0;downTime=e.getEventTime();downX=lastX=e.getX();downY=lastY=e.getY();maxFingers=1;twoTap=false;edge=false;gestureNav=false;pinchDistance=0;
             int type=e.getToolType(0);stylusStream=StylusDevices.pen(type);
             if(stylusStream){penId=e.getPointerId(0);lastPen=SystemClock.uptimeMillis();ui.removeCallbacks(hideHover);hoverHidden.clear();
                 edge=!page.infinite&&edgeSwipe&&(e.getX()<dp(30)||e.getX()>getWidth()-dp(30));gestureNav=tool.equals("hand")||edge;
@@ -220,11 +244,11 @@ public final class NotesView extends View {
         if(action==MotionEvent.ACTION_MOVE){maxTravel=Math.max(maxTravel,Ink.dist(downX,downY,e.getX(),e.getY()));
             if(maxFingers>1){if(e.getPointerCount()>=2){float d=distance(e),cx=(e.getX(0)+e.getX(1))/2,cy=(e.getY(0)+e.getY(1))/2;if(Math.abs(d-initialPinch)>dp(5)||Ink.dist(cx,cy,initialPanX,initialPanY)>dp(7))twoTap=false;
                     if(!twoTap){float next=pinchDistance>0?Ink.clamp(zoom*d/pinchDistance,page.infinite?CanvasViewport.MIN_ZOOM:.5f,page.infinite?CanvasViewport.MAX_ZOOM:6):zoom;float[] origin=CanvasViewport.zoom(tx,ty,fit,zoom,next,panX,panY,cx,cy);zoom=next;tx=origin[0];ty=origin[1];invalidate();}pinchDistance=d;panX=cx;panY=cy;}}
-            else if(fingerDraw&&draft!=null)movePen(e,0);
+            else if(fingerDraw&&(draft!=null||gestureBefore!=null))movePen(e,0);
             else if(SystemClock.uptimeMillis()-lastPen>450){tx+=e.getX()-lastX;ty+=e.getY()-lastY;invalidate();}lastX=e.getX();lastY=e.getY();return true;
         }
         if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_UP&&(e.getFlags()&MotionEvent.FLAG_CANCELED)!=0){finishGesture(true);twoTap=false;return true;}
-        if(action==MotionEvent.ACTION_UP){if(maxFingers==2&&twoTap&&e.getEventTime()-downTime<350&&maxTravel<dp(20))undo();else if(maxFingers==1&&fingerDraw&&(draft!=null||gestureBefore!=null||moving||laser.touching||!polygon.isEmpty()))endPen(e,0);else if(maxFingers==1&&tool.equals("hand")&&maxTravel<dp(8))revealTape(px(e.getX()),py(e.getY()));if(page.infinite)rememberViewport();return true;}
+        if(action==MotionEvent.ACTION_UP){if(maxFingers==2&&twoTap&&e.getEventTime()-downTime<350&&maxTravel<dp(20))undo();else if(maxFingers==1&&fingerDraw&&(draft!=null||gestureBefore!=null||moving||laser.touching||!polygon.isEmpty())){if(gestureBefore!=null)movePen(e,0);endPen(e,0);}else if(maxFingers==1&&tool.equals("hand")&&maxTravel<dp(8))revealTape(px(e.getX()),py(e.getY()));if(page.infinite)rememberViewport();return true;}
         return true;
     }
     float distance(MotionEvent e){return e.getPointerCount()<2?0:Ink.dist(e.getX(0),e.getY(0),e.getX(1),e.getY(1));}
@@ -236,25 +260,36 @@ public final class NotesView extends View {
 
     Ink.Pt guidePoint(MotionEvent e,int i,int h){Ink.Pt sample=point(e,i,h);if(guideStroke!=1)return sample;guideEdge=RulerOverlay.followEdge(this,sample,guideEdge);return Float.isFinite(guideEdge)?RulerOverlay.project(this,sample,guideEdge):sample;}
     float lForView(){return px(0);}float tForView(){return py(0);}float rForView(){return px(getWidth());}float bForView(){return py(getHeight());}
-    void releaseMovePreview(){movePreviewRevision++;movePreviewPending=false;for(Bitmap bitmap:moveBands)if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();moveBands.clear();moveSelectionRanks.clear();movePreviewTx=movePreviewTy=movePreviewScale=0;}
+    void releaseMovePreview(){movePreviewRevision++;movePreviewPending=movePreviewFallback=false;movePreviewWidth=movePreviewHeight=0;for(Bitmap bitmap:moveBands)if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();moveBands.clear();moveSelectionRanks.clear();movePreviewTx=movePreviewTy=movePreviewScale=0;}
     boolean movePreviewReady(){return !moveBands.isEmpty()&&moveBands.get(0)!=null;}
-    boolean movePreviewCurrent(){return movePreviewScale>0&&movePreviewTx==tx&&movePreviewTy==ty&&movePreviewScale==scale()&&!moveBands.isEmpty()&&moveBands.get(0)!=null&&moveBands.get(0).getWidth()==getWidth()&&moveBands.get(0).getHeight()==getHeight();}
+    boolean movePreviewCurrent(){return movePreviewScale>0&&movePreviewTx==tx&&movePreviewTy==ty&&movePreviewScale==scale()&&movePreviewWidth==getWidth()&&movePreviewHeight==getHeight()&&(movePreviewPending||movePreviewFallback||movePreviewReady());}
     void ensureMovePreview(){if(!movePreviewCurrent())prepareMoveLayers();}
     void prepareMoveLayers(){
         releaseMovePreview();moveStack.clear();
-        float l=lForView(),t=tForView(),r=rForView(),b=bForView();ArrayList<Ink.Stroke> visible=spatial.query(l,t,r,b);TreeSet<Integer> selectedRanks=new TreeSet<>();HashSet<Ink.Stroke> stackSet=new HashSet<>();
+        float l=lForView(),t=tForView(),r=rForView(),b=bForView();ArrayList<Ink.Stroke> visible=spatial.query(l,t,r,b);TreeSet<Integer> selectedRanks=new TreeSet<>();
         for(Ink.Stroke stroke:selection)if(page.visible(stroke))selectedRanks.add(page.rank(stroke.layer));
-        moveSelectionRanks.addAll(selectedRanks);if(selectedRanks.isEmpty()){movePreviewTx=tx;movePreviewTy=ty;movePreviewScale=scale();return;}
-        int firstRank=moveSelectionRanks.get(0);for(Ink.Stroke stroke:visible){if(!page.visible(stroke)||hoverHidden.contains(stroke))continue;if(selection.contains(stroke)||page.rank(stroke.layer)>firstRank)stackSet.add(stroke);}
-        moveStack.addAll(stackSet);moveStack.sort((a,b1)->Integer.compare(spatial.entries.get(a).order,spatial.entries.get(b1).order));
+        moveSelectionRanks.addAll(selectedRanks);movePreviewWidth=getWidth();movePreviewHeight=getHeight();if(selectedRanks.isEmpty()){movePreviewTx=tx;movePreviewTy=ty;movePreviewScale=scale();movePreviewFallback=true;return;}
+        int firstRank=moveSelectionRanks.get(0);for(Ink.Stroke stroke:visible){if(!page.visible(stroke)||hoverHidden.contains(stroke))continue;if(page.rank(stroke.layer)>=firstRank)moveStack.add(stroke);}
         float s=scale();movePreviewTx=tx;movePreviewTy=ty;movePreviewScale=s;
         if(!page.infinite||getWidth()<1||getHeight()<1)return;
+        // Rank-band caching cannot reorder fixed and moving marks of the same
+        // layer without altering translucent overlap. Use the already bounded,
+        // exact painter-order path for such a gesture, regardless of heap size.
+        if(SelectionLayerBands.requiresPainterFallback(page,spatial,visible,selection,hoverHidden)){movePreviewFallback=true;moveSelectionRanks.clear();return;}
         try{
             ArrayList<ArrayList<Ink.Stroke>> bands=new ArrayList<>();for(int i=0;i<=moveSelectionRanks.size();i++)bands.add(new ArrayList<>());
             for(Ink.Stroke stroke:visible){if(!page.visible(stroke)||selection.contains(stroke)||hoverHidden.contains(stroke))continue;int rank=page.rank(stroke.layer);int band=Collections.binarySearch(moveSelectionRanks,rank);if(rank<firstRank)band=0;else if(band>=0)band++;else band=-band-1;bands.get(Math.min(band,bands.size()-1)).add(stroke);}
             // Layer rank is independent of stroke count; off-screen strokes are never copied or rendered.
             Ink.Page paper=new Ink.Page();paper.layers.clear();for(Ink.Layer layer:page.layers)paper.layers.add(layer.copy());paper.pattern=page.pattern;paper.background=page.background;paper.paper=page.paper;paper.lines=page.lines;paper.width=page.width;paper.height=page.height;paper.spacing=page.spacing;paper.infinite=page.infinite;
-            Bitmap bg=background;int width=getWidth(),height=getHeight();float previewTx=tx,previewTy=ty;long revision=++movePreviewRevision;movePreviewPending=true;
+            Bitmap bg=background;int width=getWidth(),height=getHeight();
+            // Avoid allocating a fullscreen bitmap for every one of up to 64 layers
+            // when the available heap cannot sustain it. Direct ordered composition
+            // is slower but preserves the exact layer order and remains usable.
+            int bitmapCount=1;for(int i=1;i<bands.size();i++)if(!bands.get(i).isEmpty())bitmapCount++;
+            Runtime vm=Runtime.getRuntime();long free=Math.max(0,vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()));
+            long budget=Math.min(vm.maxMemory()/4,free/2),needed=4L*width*height*bitmapCount;
+            if(needed>budget){movePreviewFallback=true;moveSelectionRanks.clear();return;}
+            float previewTx=tx,previewTy=ty;long revision=++movePreviewRevision;movePreviewPending=true;
             if(moveRenderer==null||moveRenderer.isShutdown())moveRenderer=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(1),task->{Thread thread=new Thread(task,"Folio selection preview");thread.setDaemon(true);return thread;},new ThreadPoolExecutor.DiscardOldestPolicy());
             moveRenderer.execute(()->{
                 ArrayList<Bitmap> rendered=new ArrayList<>();boolean failed=false;
@@ -265,19 +300,30 @@ public final class NotesView extends View {
                 }}catch(RuntimeException|OutOfMemoryError unavailable){failed=true;}
                 if(failed)for(Bitmap bitmap:rendered)if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();
                 final ArrayList<Bitmap> ready=failed?null:rendered;
-                ui.post(()->{if(revision!=movePreviewRevision||!moving){if(ready!=null)for(Bitmap bitmap:ready)if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();return;}movePreviewPending=false;if(ready==null){moveBands.clear();moveSelectionRanks.clear();}else moveBands.addAll(ready);invalidate();});
+                ui.post(()->{if(revision!=movePreviewRevision||!moving){if(ready!=null)for(Bitmap bitmap:ready)if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();return;}movePreviewPending=false;if(ready==null){movePreviewFallback=true;moveBands.clear();moveSelectionRanks.clear();}else moveBands.addAll(ready);invalidate();});
             });
-        }catch(RejectedExecutionException unavailable){movePreviewPending=false;moveBands.clear();moveSelectionRanks.clear();}
+        }catch(RejectedExecutionException unavailable){movePreviewPending=false;movePreviewFallback=true;moveBands.clear();moveSelectionRanks.clear();}
+    }
+    List<Ink.Stroke> directMovingStack(){
+        float[] source=selectionSourceBounds(lForView(),tForView(),rForView(),bForView());
+        return SelectionLayerBands.mergeMoving(page,spatial,moveStack,spatial.query(source[0],source[1],source[2],source[3]),selection,hoverHidden);
     }
     void drawMoveComposition(Canvas canvas,float l,float t,float r,float b,Paint paint){
+        float[] source=selectionSourceBounds(l,t,r,b);
+        List<ArrayList<Ink.Stroke>> groups=SelectionLayerBands.group(page,spatial.query(source[0],source[1],source[2],source[3]),selection,hoverHidden,moveSelectionRanks);
+        RectF target=new RectF(l,t,r,b);
         for(int i=0;i<moveSelectionRanks.size();i++){
-            drawMovingSelection(canvas,l,t,r,b,moveSelectionRanks.get(i));
-            Bitmap band=moveBands.get(i+1);if(band!=null&&!band.isRecycled())canvas.drawBitmap(band,null,new RectF(l,t,r,b),paint);
+            for(Ink.Stroke stroke:groups.get(i)){canvas.save();if(selectionTransform==0)canvas.translate(moveDx,moveDy);else{canvas.translate(transformCx,transformCy);canvas.rotate(selectionDegrees);canvas.scale(selectionScale,selectionScale);canvas.translate(-transformCx,-transformCy);}InkRenderer.stroke(canvas,stroke);canvas.restore();}
+            Bitmap band=moveBands.get(i+1);if(band!=null&&!band.isRecycled())canvas.drawBitmap(band,null,target,paint);
         }
     }
-    void drawMovingSelection(Canvas canvas,float l,float t,float r,float b,int rank){float[] source=selectionSourceBounds(l,t,r,b);for(Ink.Stroke stroke:spatial.query(source[0],source[1],source[2],source[3]))if(selection.contains(stroke)&&!hoverHidden.contains(stroke)&&page.visible(stroke)&&page.rank(stroke.layer)==rank){canvas.save();if(selectionTransform==0)canvas.translate(moveDx,moveDy);else{canvas.translate(transformCx,transformCy);canvas.rotate(selectionDegrees);canvas.scale(selectionScale,selectionScale);canvas.translate(-transformCx,-transformCy);}InkRenderer.stroke(canvas,stroke);canvas.restore();}}
     float[] selectionSourceBounds(float l,float t,float r,float b){float left=Float.MAX_VALUE,top=left,right=-left,bottom=-left;double radians=Math.toRadians(selectionDegrees),cos=Math.cos(radians),sin=Math.sin(radians),factor=Math.max(.0001f,selectionScale);for(float[] corner:new float[][]{{l,t},{r,t},{r,b},{l,b}}){float x,y;if(selectionTransform==0){x=corner[0]-moveDx;y=corner[1]-moveDy;}else{double dx=corner[0]-transformCx,dy=corner[1]-transformCy;x=(float)(transformCx+(dx*cos+dy*sin)/factor);y=(float)(transformCy+(-dx*sin+dy*cos)/factor);}left=Math.min(left,x);top=Math.min(top,y);right=Math.max(right,x);bottom=Math.max(bottom,y);}return new float[]{left,top,right,bottom};}
-    void prepareDraftLayers(){draftUpper.clear();int rank=page.rank(draft.layer);if(rank==page.layers.size()-1)return;for(Ink.Stroke stroke:page.strokes)if(page.visible(stroke)&&page.rank(stroke.layer)>rank)draftUpper.add(stroke);}
+    void prepareDraftLayers(){
+        draftUpper.clear();draftUpperSet.clear();int rank=page.rank(draft.layer);if(rank==page.layers.size()-1)return;
+        HashMap<String,Integer> layerRanks=new HashMap<>();for(int i=0;i<page.layers.size();i++)layerRanks.putIfAbsent(page.layers.get(i).id,i);
+        for(Ink.Stroke stroke:page.strokes){int above=layerRanks.getOrDefault(stroke.layer,0);if(above>rank&&page.layers.get(above).visible)draftUpper.add(stroke);}
+        draftUpperSet.addAll(draftUpper);
+    }
     void startPen(MotionEvent e,int i){float x=px(e.getX(i)),y=py(e.getY(i));
         hoverX=e.getX(i);hoverY=e.getY(i);hoverTilt=0;hoverAngle=nibAngle(e,i);hoverAzimuth=0;
         if(tool.equals("laser")){laser.down(x,y,SystemClock.uptimeMillis());invalidate();return;}
@@ -316,25 +362,36 @@ public final class NotesView extends View {
     void refreshErasure(){previewHidden.clear();postInvalidateOnAnimation();}
     void flushErasure(){
         if(!eraseDirty||page==null)return;eraseDirty=false;
-        if(eraseRebuild&&!page.infinite)rebuild();
-        else if(eraseDamage.dirty){if(page.infinite)tiles.erase(page,background,eraseDamage,spatial);
-            else if(cache!=null){Canvas raster=new Canvas(cache);raster.scale(cacheScale,cacheScale);float[] b=eraseDamage.padded(2/Math.max(1e-12f,cacheScale));InkRenderer.eraseRegions(raster,page,background,eraseDamage,cacheScale,spatial.query(b[0],b[1],b[2],b[3]));}}
+        try{
+            if(eraseRebuild&&!page.infinite)rebuild();
+            else if(eraseDamage.dirty){if(page.infinite)tiles.erase(page,background,eraseDamage,spatial,new float[]{lForView(),tForView(),rForView(),bForView()});
+                else if(cache!=null){Canvas raster=new Canvas(cache);raster.scale(cacheScale,cacheScale);float[] b=eraseDamage.padded(2/Math.max(1e-12f,cacheScale));InkRenderer.eraseRegions(raster,page,background,eraseDamage,cacheScale,spatial.query(b[0],b[1],b[2],b[3]));}}
+        }catch(OutOfMemoryError unavailable){
+            // Vector edits remain authoritative. Do not retain a partly updated
+            // bitmap after a failed raster allocation, or recycle a frame still in use.
+            tiles.clear();cache=null;preview=null;InkRenderer.COMMITTED.get().clear();
+            if(listener!=null)listener.telemetry("Недостаточно памяти для кэша; холст будет перерисован");
+        }
         eraseDamage.clear();eraseRebuild=false;previewHidden.clear();
     }
     void erase(float x,float y){eraseSweep(x,y,x,y);}
     void eraseSweep(float x,float y,float z,float w){
         float radius=eraserWidth/2;Ink.Cut cut=new Ink.Cut(x,y,radius,z,w);float[] box=cut.bounds();ArrayList<Ink.Stroke> found=new ArrayList<>();
-        for(Ink.Stroke stroke:spatial.query(box[0],box[1],box[2],box[3])){
-            boolean covered=false;for(int n=stroke.cuts.size()-1;n>=Math.max(0,stroke.cuts.size()-32);n--)if(stroke.cuts.get(n).covers(cut)){covered=true;break;}
-            if(page.editable(stroke)&&!covered&&spatial.entries.get(stroke).geometry.sweep(stroke,x,y,z,w,radius))found.add(stroke);
+        ArrayList<Ink.Stroke> candidates=spatial.query(box[0],box[1],box[2],box[3]);
+        // Large overlapping pages overflow the small marker mesh cache. Do exact
+        // streaming hits for cold chunks rather than materializing an entire mesh.
+        boolean cacheMisses=candidates.size()<=256;
+        for(Ink.Stroke stroke:candidates){
+            if(!page.editable(stroke))continue;boolean covered=false;for(int n=stroke.cuts.size()-1;n>=Math.max(0,stroke.cuts.size()-32);n--)if(stroke.cuts.get(n).covers(cut)){covered=true;break;}
+            if(!covered&&spatial.entries.get(stroke).geometry.sweep(stroke,x,y,z,w,radius,cacheMisses))found.add(stroke);
         }
         if(found.isEmpty())return;
         if(eraserMode.equals("stroke")){
-            HashSet<Ink.Stroke> remove=new HashSet<>();for(Ink.Stroke stroke:found){Set<Ink.Stroke> group=spatial.actions.get(stroke.action);if(group!=null)for(Ink.Stroke member:group)if(page.editable(member))remove.add(member);}
-            for(Ink.Stroke stroke:remove){tiles.invalidate(spatial.entries.get(stroke).bounds);spatial.remove(stroke);}page.strokes.removeIf(remove::contains);spatial.reorder(page.strokes);if(!page.infinite)eraseRebuild=true;
+            HashSet<Ink.Stroke> remove=new HashSet<>();HashSet<String> groups=new HashSet<>();for(Ink.Stroke stroke:found){if(!groups.add(stroke.action))continue;Set<Ink.Stroke> group=spatial.actions.get(stroke.action);if(group!=null)for(Ink.Stroke member:group)if(page.editable(member))remove.add(member);}
+            ArrayList<float[]> dirty=new ArrayList<>(remove.size());for(Ink.Stroke stroke:remove){dirty.add(spatial.entries.get(stroke).bounds);spatial.remove(stroke);}tiles.invalidateRegions(dirty);page.strokes.removeIf(remove::contains);spatial.reorder(page.strokes);if(!page.infinite)eraseRebuild=true;
         }else {
             for(Ink.Stroke old:found){SpatialIndex.Entry entry=spatial.entries.get(old);if(entry==null)continue;Ink.Stroke working=old;
-                if(!eraserWorking.contains(old)){working=old.copy();page.strokes.set(entry.order,working);spatial.replaceMask(old,working);InkRenderer.erased(old,working);eraserWorking.add(working);}
+                if(!eraserWorking.contains(old)){working=old.maskCopy();page.strokes.set(entry.order,working);spatial.replaceMask(old,working);InkRenderer.erased(old,working);eraserWorking.add(working);}
                 addCut(working,cut);
             }
             eraseDamage.add(cut);
@@ -351,7 +408,7 @@ public final class NotesView extends View {
     public void finishGesture(boolean cancel){
         if(cancel){eraseDamage.clear();eraseDirty=eraseRebuild=false;}else flushErasure();
         boolean did=false;finishShapeAssist(cancel);if(autoShapes&&guideStroke==0&&draft!=null&&!cancel&&!draft.tool.equals("line"))draft=ShapeRecognizer.alignTool(draft);if(cancel)laser.clear();else if(laser.touching)laser.release(SystemClock.uptimeMillis());
-        if(draft!=null){if(!cancel&&!draft.points.isEmpty()){if(!draft.tool.equals("laser")){history().before(page);commitStroke(draft);did=true;}}draft=null;draftUpper.clear();}
+        if(draft!=null){if(!cancel&&!draft.points.isEmpty()){if(!draft.tool.equals("laser")){history().before(page);commitStroke(draft);did=true;}}draft=null;draftUpper.clear();draftUpperSet.clear();}
         if(gestureBefore!=null){if(cancel){page.strokes=gestureBefore;indexAll();rebuild();}else if(erased){Ink.Page old=page.copy();old.strokes=gestureBefore;history().before(old);did=true;}gestureBefore=null;eraserWorking.clear();eraseDirty=false;erased=false;}
         if(moving){boolean transformed=selectionTransform!=0&&(Math.abs(selectionScale-1)>.002f||Math.abs(selectionDegrees)>.1f);boolean translated=selectionTransform==0&&(Math.abs(moveDx)+Math.abs(moveDy)>1);if(!cancel&&(transformed||translated)){history().before(page);float[] dirty={Float.MAX_VALUE,Float.MAX_VALUE,-Float.MAX_VALUE,-Float.MAX_VALUE};HashSet<Ink.Stroke> moved=new HashSet<>();for(Ink.Stroke old:new ArrayList<>(selection)){SpatialIndex.Entry entry=spatial.entries.get(old);if(entry==null)continue;float[] before=entry.geometry.bounds;dirty[0]=Math.min(dirty[0],before[0]);dirty[1]=Math.min(dirty[1],before[1]);dirty[2]=Math.max(dirty[2],before[2]);dirty[3]=Math.max(dirty[3],before[3]);int order=entry.order;Ink.Stroke next=selectionTransform==0?old.translated(moveDx,moveDy):old.transformed(transformCx,transformCy,selectionScale,(float)Math.toRadians(selectionDegrees));page.strokes.set(order,next);spatial.remove(old);spatial.add(next,order);float[] after=spatial.entries.get(next).geometry.bounds;dirty[0]=Math.min(dirty[0],after[0]);dirty[1]=Math.min(dirty[1],after[1]);dirty[2]=Math.max(dirty[2],after[2]);dirty[3]=Math.max(dirty[3],after[3]);moved.add(next);}selection.clear();selection.addAll(moved);selectionBoundsDirty=true;if(dirty[0]!=Float.MAX_VALUE&&page.infinite)tiles.invalidate(dirty);did=true;}moving=false;moveStack.clear();releaseMovePreview();moveDx=moveDy=0;selectionScale=1;selectionDegrees=0;selectionTransform=0;if(!page.infinite&&!cancel)rebuild();}
         else if(!polygon.isEmpty()){if(!cancel&&polygon.size()>2){selection.addAll(LassoSelection.select(spatial,page,polygon));selectionBoundsDirty=true;}polygon.clear();}

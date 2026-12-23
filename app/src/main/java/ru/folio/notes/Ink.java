@@ -18,13 +18,20 @@ public final class Ink {
     }
     public static class Stroke {
         public String tool="pen",text="",layer="base";public int texture;
-        public String action=Ink.id();
+        public String action;
         public boolean revealed;
         public int color=0xff28344b;
         public float width=3;
-        public final ArrayList<Pt> points=new ArrayList<>();
+        public final ArrayList<Pt> points;
         public final ArrayList<Cut> cuts=new ArrayList<>();
-        public Stroke copy(){Stroke s=new Stroke();s.tool=tool;s.text=text;s.layer=layer;s.texture=texture;s.color=color;s.width=width;s.action=action;s.revealed=revealed;s.points.addAll(points);s.cuts.addAll(cuts);return s;}
+        public Stroke(){this(Ink.id(),new ArrayList<>());}
+        private Stroke(String action,ArrayList<Pt> points){this.action=action;this.points=points;}
+        private Stroke copyWithPoints(ArrayList<Pt> geometry){Stroke s=new Stroke(action,geometry);s.tool=tool;s.text=text;s.layer=layer;s.texture=texture;s.color=color;s.width=width;s.revealed=revealed;s.cuts.addAll(cuts);return s;}
+        public Stroke copy(){return copyWithPoints(new ArrayList<>(points));}
+        // Only for already-committed strokes in an eraser transaction / tile snapshot.
+        // Committed point lists are immutable by contract. Geometry edits use copy(),
+        // translated(), mirrored(), or transformed() and get an independent point list.
+        Stroke maskCopy(){return copyWithPoints(points);}
         public Stroke translated(float dx,float dy){Stroke s=copy();s.points.clear();for(Pt p:points)s.points.add(new Pt(p.x+dx,p.y+dy,p.p,p.tilt,p.angle,p.azimuth));s.cuts.clear();for(Cut cut:cuts)s.cuts.add(new Cut(cut.x+dx,cut.y+dy,cut.r,cut.z+dx,cut.w+dy));return s;}
         public Stroke cut(float x,float y,float radius){Stroke s=copy();s.cuts.add(new Cut(x,y,radius));return s;}
         public boolean covered(float x,float y,float radius){for(int i=cuts.size()-1;i>=0;i--)if(cuts.get(i).covers(x,y,radius))return true;return false;}
@@ -75,6 +82,7 @@ public final class Ink {
         public boolean covers(float px,float py,float radius){return Ink.segment(px,py,x,y,z,w)+radius<=r+.0001f;}
         boolean covers(Cut cut){return r>=cut.r&&covers(cut.x,cut.y,cut.r)&&covers(cut.z,cut.w,cut.r);}
         float[] bounds(){return new float[]{Math.min(x,z)-r,Math.min(y,w)-r,Math.max(x,z)+r,Math.max(y,w)+r};}
+        boolean intersects(float left,float top,float right,float bottom){return Math.min(x,z)-r<=right&&Math.max(x,z)+r>=left&&Math.min(y,w)-r<=bottom&&Math.max(y,w)+r>=top;}
     }
     public static float dist(float x,float y,float a,float b){return (float)Math.hypot(x-a,y-b);}
     public static float segment(float x,float y,float a,float b,float c,float d){float dx=c-a,dy=d-b;float q=dx*dx+dy*dy;float t=q==0?0:clamp(((x-a)*dx+(y-b)*dy)/q,0,1);return dist(x,y,a+t*dx,b+t*dy);}
@@ -107,7 +115,15 @@ public final class Ink {
         public boolean editable(Stroke s){Layer l=layer(s.layer);return l.visible&&!l.locked;}
         public boolean writable(){Layer l=layer(activeLayer);return l.visible&&!l.locked;}
         public int rank(String id){for(int i=0;i<layers.size();i++)if(layers.get(i).id.equals(id))return i;return 0;}
-        public void order(){strokes.sort((a,b)->Integer.compare(rank(a.layer),rank(b.layer)));}
+        public void order(){
+            // Stable layer buckets: at most 64 layers, potentially 100,000 strokes.
+            // Each stroke is visited once, with unknown layer IDs still treated as base.
+            if(layers.size()<=1||strokes.size()<=1)return;HashMap<String,Integer> ranks=new HashMap<>();
+            ArrayList<ArrayList<Stroke>> buckets=new ArrayList<>(layers.size());
+            for(int i=0;i<layers.size();i++){ranks.putIfAbsent(layers.get(i).id,i);buckets.add(new ArrayList<>());}
+            for(Stroke s:strokes)buckets.get(ranks.getOrDefault(s.layer,0)).add(s);
+            strokes.clear();for(ArrayList<Stroke> bucket:buckets)strokes.addAll(bucket);
+        }
         public ArrayList<Stroke> strokes=new ArrayList<>();
         public Page copy(){Page p=new Page();p.id=id;p.activeLayer=activeLayer;p.bookmark=bookmark;p.layers.clear();for(Layer layer:layers)p.layers.add(layer.copy());p.pattern=pattern;p.background=background;p.paper=paper;p.lines=lines;p.width=width;p.height=height;p.spacing=spacing;p.infinite=infinite;p.hasViewport=hasViewport;p.viewX=viewX;p.viewY=viewY;p.viewZoom=viewZoom;p.strokes=new ArrayList<>(strokes);return p;}
         JSONObject json() throws JSONException {JSONObject o=new JSONObject();o.put("id",id);o.put("activeLayer",activeLayer);o.put("bookmark",bookmark);JSONArray ls=new JSONArray();for(Layer l:layers)ls.put(l.json());o.put("layers",ls);o.put("pattern",pattern);o.put("background",background);o.put("paper",paper);o.put("lines",lines);o.put("width",width);o.put("height",height);o.put("spacing",spacing);o.put("infinite",infinite);o.put("hasViewport",hasViewport);o.put("viewX",viewX);o.put("viewY",viewY);o.put("viewZoom",viewZoom);JSONArray a=new JSONArray();for(Stroke s:strokes)a.put(s.json());o.put("strokes",a);return o;}

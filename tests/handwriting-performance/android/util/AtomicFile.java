@@ -1,0 +1,1 @@
+package android.util; import java.io.*; public class AtomicFile {public AtomicFile(File file){} public FileOutputStream startWrite() throws IOException{throw new IOException("No Android storage in desktop QA");} public void finishWrite(FileOutputStream s){} public void failWrite(FileOutputStream s){} }

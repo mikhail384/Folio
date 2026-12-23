@@ -52,27 +52,59 @@ final class NotebookStore: ObservableObject {
         }
         return (note, drawings)
     }
-    func save(_ note: Notebook, drawings: [UUID: PKDrawing], completion: ((Error?) -> Void)? = nil) {
+    func save(_ note: Notebook, drawings: [UUID: PKDrawing], dirtyPageIDs: Set<UUID>? = nil, completion: ((Error?) -> Void)? = nil) {
         io.async {
             do {
-                try self.persist(note, drawings: drawings)
-                DispatchQueue.main.async { do { try self.reload(); completion?(nil) } catch { self.error = error.localizedDescription; completion?(error) } }
+                let committed = try self.persist(note, drawings: drawings, dirtyPageIDs: dirtyPageIDs)
+                DispatchQueue.main.async {
+                    // The manifest just committed is authoritative. Avoid opening every notebook
+                    // manifest on the main queue during a debounced editor save.
+                    self.publish(committed)
+                    completion?(nil)
+                }
             } catch {
                 DispatchQueue.main.async { self.error = error.localizedDescription; completion?(error) }
             }
         }
     }
+    private func publish(_ note: Notebook) {
+        var updated = notebooks.filter { $0.id != note.id }
+        updated.append(note)
+        notebooks = updated.sorted { $0.modified > $1.modified }
+    }
+
     /// Each new manifest points only at completed files. A crash before replacement retains the old revision.
-    func persist(_ note: Notebook, drawings: [UUID: PKDrawing]) throws {
+    @discardableResult func persist(_ note: Notebook, drawings: [UUID: PKDrawing], dirtyPageIDs: Set<UUID>? = nil) throws -> Notebook {
         var committed = note
         let dir = directory(note.id); try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let revision = UUID().uuidString
         var keep = Set<String>(["manifest.json", "thumbnail.png"])
+        // Opt-in from the editor only. Unspecified callers retain full snapshot semantics.
+        // Reuse filenames from the last successful manifest, NOT from the editor's
+        // possibly stale in-memory manifest. Queue serialization orders overlapping saves.
+        var existing: [UUID: String] = [:]
+        if dirtyPageIDs != nil,
+           let data = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
+           let saved = try? JSONDecoder().decode(Notebook.self, from: data),
+           saved.id == note.id {
+            for page in saved.pages where safeFile(page.drawingFile) && !page.drawingFile.isEmpty {
+                existing[page.id] = page.drawingFile
+            }
+        }
         for i in committed.pages.indices {
             let id = committed.pages[i].id
             guard let drawing = drawings[id] else { throw FolioError.missingPage }
-            let name = "\(id.uuidString)-\(revision).drawing"
-            try drawing.dataRepresentation().write(to: dir.appendingPathComponent(name), options: .atomic)
+            let name: String
+            if let dirtyPageIDs, !dirtyPageIDs.contains(id), let old = existing[id],
+               fm.fileExists(atPath: dir.appendingPathComponent(old).path) {
+                name = old
+            } else {
+                name = "\(id.uuidString)-\(revision).drawing"
+                // Bound temporary Foundation/PencilKit allocations to a single page.
+                try autoreleasepool {
+                    try drawing.dataRepresentation().write(to: dir.appendingPathComponent(name), options: .atomic)
+                }
+            }
             committed.pages[i].drawingFile = name; keep.insert(name)
             if let background = committed.pages[i].backgroundFile { keep.insert(background) }
         }
@@ -81,6 +113,7 @@ final class NotebookStore: ObservableObject {
         for file in try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) where file.pathExtension == "drawing" && !keep.contains(file.lastPathComponent) {
             try? fm.removeItem(at: file)
         }
+        return committed
     }
     func updateMetadata(_ note: Notebook) {
         io.async {

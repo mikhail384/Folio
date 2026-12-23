@@ -22,3 +22,17 @@ test('encrypted reviewed examples preserve case, formula and owner isolation; re
  await assert.rejects(storeExamples(e,'alice','mine','doc',[example('bad',{strokes:[{action:'ai:test',points:[0,0,.5,0,0]}]})]));
  await assert.rejects(storeExamples(e,'alice','mine','doc',[example('bad',{document_id:'other'})]));
 });
+
+
+test('near-limit pages retain all input points, duplicate IDs and strict validation',async()=>{
+ const e=environment();const points=Array.from({length:16000},(_,i)=>[i,-i,.5,0,0]).flat();
+ const items=Array.from({length:4},(_,i)=>example('sample'+i,{strokes:[{points}]}));
+ assert.deepEqual(await storeExamples(e,'alice','mine','doc',items),{added:4,skipped:0});
+ const result=await readExamples(e,'alice','mine');assert.equal(result.examples.length,4);assert(!result.has_more);
+ for(const sample of result.examples)assert.deepEqual(sample.strokes[0].points,points.map(x=>Object.is(x,-0)?0:x));
+ assert.deepEqual(await storeExamples(e,'alice','mine','doc',items),{added:0,skipped:0});
+ const invalid=[...points];invalid[3]=Infinity;
+ await assert.rejects(storeExamples(e,'alice','mine','doc',[example('invalid',{strokes:[{points:invalid}]})]));
+ await assert.rejects(storeExamples(e,'alice','mine','doc',[example('too large',{strokes:[{points:[...points,0,0,.5,0,0]}]})]),{status:413});
+ e.sqlite.close();
+});

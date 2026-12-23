@@ -10,7 +10,7 @@ import java.text.SimpleDateFormat;
 
 /** The quiet frame around the paper: editorial library, sculpted pen case, floating controls. */
 final class StudioWorkspace {
-    static void library(MainActivity a){a.flushToolUpdates();a.colorPresets=null;if(a.current!=null){a.audio.pause();a.saveNow();a.backup.automatic(a.current.copy());}a.current=null;a.canvas=null;a.status=null;a.zoomLabel=null;a.prefs.edit().putString("last","").apply();a.systemBars(false);
+    static void library(MainActivity a){a.flushToolUpdates();if(a.current!=null){a.audio.pause();if(!a.saveNow())return;a.backup.automatic(a.current);}a.colorPresets=null;a.current=null;a.canvas=null;a.status=null;a.zoomLabel=null;a.thumbs=null;a.prefs.edit().putString("last","").apply();a.systemBars(false);
         LinearLayout all=a.row();all.setGravity(Gravity.TOP);all.setBackgroundColor(Studio.BG);
         if(a.wide()){LinearLayout side=a.column();a.pad(side,18,26);side.setBackgroundColor(0xff101216);TextView logo=a.text("folio",35,Studio.TEXT,true);logo.setLetterSpacing(-.065f);a.pad(logo,12,6);side.addView(logo);TextView caption=Studio.eyebrow(a,"МЕСТО ДЛЯ МЫСЛЕЙ");a.pad(caption,12,8);side.addView(caption);View gap=new View(a);side.addView(gap,new LinearLayout.LayoutParams(1,a.dp(28)));nav(a,side,"book","Все тетради",a.folder.isEmpty(),()->{a.folder="";a.library();});nav(a,side,"pen","Мой пенал",false,a::toolbarDialog);nav(a,side,"trash","Корзина",false,()->WorkspaceUi.trash(a));LinearLayout folders=a.row();folders.addView(Studio.eyebrow(a,"ПАПКИ"),new LinearLayout.LayoutParams(0,-2,1));a.addIcon(folders,"plus","Создать папку",a::newFolder);LinearLayout.LayoutParams fl=new LinearLayout.LayoutParams(-1,-2);fl.topMargin=a.dp(24);side.addView(folders,fl);ScrollView scroll=new ScrollView(a);scroll.setVerticalScrollBarEnabled(false);LinearLayout list=a.column();for(String name:a.folders){nav(a,list,"folder",name,a.folder.equals(name),()->{a.folder=name;a.library();});list.getChildAt(list.getChildCount()-1).setOnLongClickListener(v->{a.folderMenu(name);return true;});}scroll.addView(list);side.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));nav(a,side,"star","Знакомство с Folio",false,()->Onboarding.show(a,true));nav(a,side,"settings","Настройки",false,a::settings);all.addView(side,new LinearLayout.LayoutParams(a.dp(232),-1));}
         LinearLayout body=a.column();a.pad(body,a.wide()?34:20,26);all.addView(body,new LinearLayout.LayoutParams(0,-1,1));LinearLayout top=a.row();LinearLayout words=a.column();TextView title=a.text(a.folder.isEmpty()?"Библиотека":a.folder,a.wide()?32:27,Studio.TEXT,true);title.setLetterSpacing(-.035f);words.addView(title);TextView subtitle=a.text("Мысли обретают форму.",12,Studio.MUTED,false);LinearLayout.LayoutParams sl=new LinearLayout.LayoutParams(-1,-2);sl.topMargin=a.dp(7);words.addView(subtitle,sl);top.addView(words,new LinearLayout.LayoutParams(0,-2,1));a.addIcon(top,"search","Поиск",()->a.edit("Найти тетрадь","Название",a.query,value->{a.query=value;a.library();}));a.addIcon(top,"import","Импорт",a::importPicker);if(!a.wide())a.addIcon(top,"settings","Настройки",a::settings);TextView create=Studio.button(a,"+  Тетрадь",true,a::newNotebook);top.addView(create);body.addView(top,new LinearLayout.LayoutParams(-1,a.dp(68)));
@@ -33,10 +33,11 @@ final class StudioWorkspace {
     static void refresh(MainActivity a){
         if(a.tools==null||a.canvas==null)return;if(a.colorPresets!=null)a.colorPresets.refresh();
         ArrayList<String> order=ToolSettings.visible(a);
-        a.canvas.paletteTools(ToolSettings.panelOrder(order));
-        a.canvas.cycleTools=order.stream().filter(s->!s.equals("eraser")&&!GuideTools.auxiliary(s)).toArray(String[]::new);
+        // Reinstall ring/cycle order only after a structural toolbar change, not each size/color frame.
         boolean guides=a.toolsTab.equals("guides");String signature=a.toolsTab+":"+String.join(",",order);
         if(!signature.equals(a.tools.getTag())){
+            a.canvas.paletteTools(ToolSettings.panelOrder(order));
+            a.canvas.cycleTools=order.stream().filter(s->!s.equals("eraser")&&!GuideTools.auxiliary(s)).toArray(String[]::new);
             a.tools.removeAllViews();a.tools.setTag(signature);if(a.tools instanceof ToolStrip)((ToolStrip)a.tools).placed=false;
             if(guides)GuideStudio.populate(a);
             else {
@@ -52,11 +53,10 @@ final class StudioWorkspace {
             View child=a.tools.getChildAt(i);
             if("ink-color".equals(child.getTag())){child.setEnabled(a.canvas.canColor());child.setAlpha(a.canvas.canColor()?1:.28f);}
             if(child.isClickable())ToolbarMotion.press(a,child);
-            if(child instanceof ToolArt.Tile)((ToolArt.Tile)child).select(((ToolArt.Tile)child).tool.equals(selected));
-            else if(child instanceof TextView){if("width".equals(child.getTag()))((TextView)child).setText(String.format(Locale.ROOT,"%.1f",a.canvas.tool.equals("eraser")?a.canvas.eraserWidth:a.canvas.width));else if("guide-ink".equals(child.getTag()))((TextView)child).setText(Ink.label(a.canvas.tool)+"  ›");}
-            child.invalidate();
+            if(child instanceof ToolArt.Tile){ToolArt.Tile tile=(ToolArt.Tile)child;tile.select(tile.tool.equals(selected));tile.refreshAppearance();}
+            else if(child instanceof TextView){TextView text=(TextView)child;String next=null;if("width".equals(child.getTag()))next=String.format(Locale.ROOT,"%.1f",a.canvas.tool.equals("eraser")?a.canvas.eraserWidth:a.canvas.width);else if("guide-ink".equals(child.getTag()))next=Ink.label(a.canvas.tool)+"  ›";if(next!=null&&!TextUtils.equals(text.getText(),next))text.setText(next);}
         }
         if(a.tools instanceof ToolStrip)((ToolStrip)a.tools).select(selected);GuideStudio.updateTabs(a);history(a);
     }
-    static void history(MainActivity a){if(a.canvas==null||a.body==null)return;for(View view:a.chrome)if(view instanceof LinearLayout){LinearLayout row=(LinearLayout)view;for(int i=0;i<row.getChildCount();i++){View v=row.getChildAt(i);boolean undo="undo".equals(v.getTag()),redo="redo".equals(v.getTag());if(undo||redo){boolean enabled=undo?a.canvas.history().canUndo():a.canvas.history().canRedo();v.setEnabled(enabled);v.setAlpha(enabled?1:.32f);}}}}
+    static void history(MainActivity a){if(a.canvas==null||a.body==null)return;for(View view:a.chrome)if(view instanceof LinearLayout){LinearLayout row=(LinearLayout)view;for(int i=0;i<row.getChildCount();i++){View v=row.getChildAt(i);boolean undo="undo".equals(v.getTag()),redo="redo".equals(v.getTag());if(undo||redo){boolean enabled=undo?a.canvas.history().canUndo():a.canvas.history().canRedo();if(v.isEnabled()!=enabled)v.setEnabled(enabled);float alpha=enabled?1:.32f;if(v.getAlpha()!=alpha)v.setAlpha(alpha);}}}}
 }
